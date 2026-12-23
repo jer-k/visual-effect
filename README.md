@@ -4,8 +4,9 @@ Visual Effect is a native macOS explorer for local Effect v4 TypeScript projects
 Start with a symptom, an API route or a service name. Follow the graph to the
 code that could explain it, inspect the evidence and jump to the source.
 
-The Rune app and the TypeScript analyzer are under development. The new
-investigation workflow still needs its first build and runtime verification.
+The app uses Rune for its native UI and TypeScript for local static analysis.
+It shows possible paths through your code. Confirm the path that actually ran
+with a reproduction, logs or a runtime trace.
 
 ## Run from the checkout
 
@@ -18,6 +19,7 @@ npm install
 cargo run -- examples/investigation
 ```
 
+Run without a folder to see recent projects or choose **Explore example**.
 Choose **Open folder** or press **⌘O** to switch projects. For a monorepo,
 open the root to include the client, contracts and server. The app remembers
 up to eight directories in macOS Application Support.
@@ -56,9 +58,21 @@ For a larger investigation, see [Following weather through Fridgedoor](docs/frid
 | What do I still have to supply? | **Dependencies** reads the inferred environment. For services it combines the requirements of candidate providers. |
 | Which recipe actually names this layer? | **Composition** shows references between named layers and candidate providers for services. |
 | How deep does this dependency go? | **Tree** expands in either direction. Repeated references and cycles have different labels. |
-| What might break if I change this? | **Impact** follows incoming links. Use a kind filter to isolate components, endpoints or other consumers. |
+| What might break if I change this? | **Impact** follows incoming links. Select a consumer and choose **Show path** to see why it appears. |
 | Where do errors disappear? | Search error tags, then inspect **Steps** and **Failure handling** for catches, mapping, retries and timeouts. |
 | What changed while I edited? | **Changes** compares with the first snapshot of this session. Select an edited symbol for added and removed links. **Compare from now** resets the baseline. |
+
+Use **⌘F** to search and **Return** to open the first result. You can combine
+a domain, kind, file or symbol, such as `weather make.get`. A matching
+literal or error tag can take you to the exact line in **Overview**.
+Select a trace hop to inspect it without losing the route. **End trace**
+opens the inspected symbol in the graph or tree.
+
+**Impact** orders consumers by hop count. When a layer supplies several
+services, walking backwards from a dependency through every output can
+implicate unrelated consumers. The default search stops at that boundary.
+**Include shared outputs** follows those paths too. A kind filter narrows
+either list to endpoints, components or other consumers.
 
 Click graph cards to navigate. **⌘[** goes back. Pan by scrolling, reset zoom
 with the percentage control and page large neighborhoods independently on
@@ -75,6 +89,8 @@ types and file locations before sharing.
 
 - **Type** comes from the compiler. The analyzer reads the output, error and
   environment of Effect, Stream and Layer values and their factories. A
+  generic parameter stays in the signature until it resolves to a concrete
+  type. It does not create a missing-service finding on its own. A
   service points toward its candidate providers in the explorer. The raw
   JSON stores a layer's `provides` edge in the opposite direction.
 - **Source** records a declaration, reference, binding or syntax pattern.
@@ -110,16 +126,25 @@ comparison baseline. The app stores recent paths locally. Search snippets
 remain in memory. The standalone JSON output includes source excerpts and
 may contain sensitive project data.
 
-## Verification commands for the next pass
+## Verification
 
 ```sh
 npm test
-npm run inspect -- examples/investigation
+cargo build
 cargo test
-cargo run -- examples/weather
-cargo run -- ../fridgedoor
+npm run test:ui
 ```
 
-The smaller weather fixture exercises imported layer aliases, alternative
-providers and a typed failure. The investigation fixture covers cross-file
-routes, recovery, streams, tools and wiring checks.
+The analyzer tests include a live edit in a temporary copy of the weather
+fixture. The Rune suite drives the built debug app, checks rendered text,
+controls and window chrome, and saves screenshots in `target/snaps/smoke/`.
+To build and test with less parallelism, set `CARGO_BUILD_JOBS=1`,
+`CARGO_PROFILE_DEV_DEBUG=0` and `GOMAXPROCS=2` before running the commands.
+
+Capture a native window without launching a watcher or updating recent
+folders. For repeated captures, pass a previously saved analyzer response
+using `VISUAL_EFFECT_SNAPSHOT`. Keep the response private and outside Git.
+
+```sh
+target/debug/visual-effect examples/investigation --snap target/graph.png --theme dark --size 1440x900 --chrome
+```

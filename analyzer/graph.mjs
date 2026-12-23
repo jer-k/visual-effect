@@ -9,7 +9,9 @@ export { localFile } from "./source.mjs"
 
 function parts(type) {
   if (type.isUnionType()) return type.getTypes().flatMap(parts)
-  return type.flags & TypeFlags.Never ? [] : [type]
+  // Keep unbound parameters in the displayed signature. They do not identify
+  // concrete services, providers or failures until the caller supplies a type.
+  return type.flags & (TypeFlags.Never | TypeFlags.TypeParameter) ? [] : [type]
 }
 
 function classify(checker, type) {
@@ -155,7 +157,7 @@ export function analyze(root, projects) {
       const declaration = site && !site.path.includes("node_modules/") ? site.resolve() : undefined
       const path = declaration?.getSourceFile().fileName ?? site?.path
       const local = path && localFile(root, path)
-      const unit = symbol && path && !symbol.name.startsWith("__") && !(t.flags & TypeFlags.TypeParameter)
+      const unit = symbol && path && !symbol.name.startsWith("__")
       const key = unit ? (local ?? path) + "#" + symbol.name : t.isLiteralType() ? "literal" : id
       const ref = expected + ":" + key + (!unit || label.includes("<") ? ":" + label : "")
       if (!nodes.has(ref)) nodes.set(ref, {

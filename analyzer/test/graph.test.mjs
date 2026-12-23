@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { appendFileSync, cpSync, mkdtempSync, rmSync } from "node:fs"
+import { once } from "node:events"
+import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { localFile } from "../graph.mjs"
@@ -76,5 +80,46 @@ test("a visible symptom leads through the contract to the recovery code", () => 
   for (const e of graph.edges) {
     assert.ok(ids.has(e.from) && ids.has(e.to))
     assert.equal(e.from.startsWith("domain:"), e.to.startsWith("domain:"))
+  }
+})
+
+test("live edits reindex concrete requirements without inventing generic services", { timeout: 30_000 }, async t => {
+  const root = mkdtempSync(fileURLToPath(new URL("../../.watch-test-", import.meta.url)))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  cpSync(new URL("../../examples/weather/", import.meta.url), root, { recursive: true })
+  const worker = spawn(process.execPath, [fileURLToPath(new URL("../main.mjs", import.meta.url)), "--worker"],
+    { stdio: ["pipe", "pipe", "inherit"], signal: t.signal })
+  const closed = once(worker, "close")
+  const lines = createInterface({ input: worker.stdout })
+  const messages = lines[Symbol.asyncIterator]()
+  const next = async () => {
+    const { done, value } = await messages.next()
+    assert.equal(done, false, "worker stopped before sending a snapshot")
+    const response = JSON.parse(value)
+    assert.equal(response.generation, 7)
+    assert.equal(response.error, undefined)
+    assert.equal(response.warning, undefined)
+    return response.graph
+  }
+  try {
+    worker.stdin.write(JSON.stringify({ root, generation: 7 }) + "\n")
+    const initial = await next()
+    assert.equal(initial.nodes.some(n => n.name === "withWeather"), false)
+    appendFileSync(join(root, "app.ts"), [
+      "",
+      "export const withWeather = <A, E, R>(task: Effect.Effect<A, E, R>): Effect.Effect<A, E, R | Weather> => task",
+      "",
+    ].join("\n"))
+    const updated = await next()
+    const fn = updated.nodes.find(n => n.name === "withWeather")
+    assert.match(fn.input, /\bR\b/)
+    assert.equal(fn.error, "E")
+    const links = updated.edges.filter(e => e.from === fn.id && ["requires", "fails with"].includes(e.kind))
+    assert.deepEqual(links.map(e => updated.nodes.find(n => n.id === e.to).name), ["Weather"])
+    assert.equal(updated.nodes.some(n => ["E", "R"].includes(n.name)), false)
+  } finally {
+    worker.stdin.end()
+    lines.close()
+    assert.deepEqual(await closed, [0, null])
   }
 })

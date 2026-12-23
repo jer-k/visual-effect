@@ -4,6 +4,7 @@
 mod explore;
 mod graph;
 mod report;
+mod search;
 mod tree;
 mod view;
 mod worker;
@@ -33,31 +34,55 @@ struct State {
     query: TextEdit,
     results: Vec<usize>,
     zoom: f32,
-    pages: [usize; 2],
+    offsets: [usize; 2],
 }
 
 impl State {
     fn new() -> Self {
         Self {
-            worker: None, projects: vec![], recent_open: false, root: None, generation: 0, loading: false,
-            notice: None, preference_error: None, graph: Graph::default(), selected: None,
-            history: vec![], neighbors: Neighbors::default(), mode: Mode::Links, inv: explore::Investigation::default(), tree: tree::Tree::default(),
-            filter: None, query: TextEdit::new(""), results: vec![], zoom: 1.0, pages: [0, 0],
+            worker: None,
+            projects: vec![],
+            recent_open: false,
+            root: None,
+            generation: 0,
+            loading: false,
+            notice: None,
+            preference_error: None,
+            graph: Graph::default(),
+            selected: None,
+            history: vec![],
+            neighbors: Neighbors::default(),
+            mode: Mode::Links,
+            inv: explore::Investigation::default(),
+            tree: tree::Tree::default(),
+            filter: None,
+            query: TextEdit::new(""),
+            results: vec![],
+            zoom: 1.0,
+            offsets: [0, 0],
         }
     }
 
     fn pick(&mut self, tx: &mut Tx) {
-        tx.open_folder(FileDialogOptions {
-            title: "Open Effect project".into(), ..FileDialogOptions::default()
-        }, |state: &mut Self, result, _| match result {
-            Ok(Some(path)) => state.open(path),
-            Ok(None) => {}
-            Err(error) => state.notice = Some(error.to_string()),
-        });
+        tx.open_folder(
+            FileDialogOptions {
+                title: "Open Effect project".into(),
+                ..FileDialogOptions::default()
+            },
+            |state: &mut Self, result, _| match result {
+                Ok(Some(path)) => state.open(path),
+                Ok(None) => {}
+                Err(error) => state.notice = Some(error.to_string()),
+            },
+        );
     }
 
     fn request(&mut self, request: Request) {
-        if !self.worker.as_ref().is_some_and(|w| w.send(request).is_ok()) {
+        if !self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.send(request).is_ok())
+        {
             self.failed(self.generation, "Project worker is unavailable.".into());
         }
     }
@@ -79,7 +104,15 @@ impl State {
         self.root = Some(root.clone());
         self.notice = None;
         self.loading = true;
-        self.request(Request::Open(root, self.generation));
+        if self.worker.is_none() {
+            self.loading = false;
+            match worker::snapshot(&root) {
+                Ok(graph) => self.replace(graph),
+                Err(error) => self.failed(self.generation, error.to_string()),
+            }
+        } else {
+            self.request(Request::Open(root, self.generation));
+        }
     }
 
     fn failed(&mut self, generation: u64, message: String) {
@@ -90,11 +123,17 @@ impl State {
     }
 
     fn refresh(&mut self) {
-        if !self.loading && let Some(root) = self.root.clone() { self.open(root); }
+        if !self.loading
+            && let Some(root) = self.root.clone()
+        {
+            self.open(root);
+        }
     }
 
     fn replace(&mut self, graph: Graph) {
-        self.selected = self.selected.and_then(|i| graph.index(&self.graph.nodes[i].id))
+        self.selected = self
+            .selected
+            .and_then(|i| graph.index(&self.graph.nodes[i].id))
             .or_else(|| graph.initial());
         self.inv.update(&graph);
         self.graph = graph;
@@ -103,18 +142,39 @@ impl State {
     }
 
     fn project(&mut self) {
-        self.pages = [0, 0];
+        self.inv.inspect = None;
+        self.inv.expanded_types = [false; 3];
+        self.offsets = [0, 0];
         let scope = self.inv.layers.as_ref();
         self.tree.rebuild(&self.graph, self.selected, scope);
-        self.neighbors = self.selected.map(|i| self.graph.project(i, self.mode, scope)).unwrap_or_default();
-        self.inv.path = self.inv.origin.as_ref().and_then(|id| self.graph.index(id))
-            .and_then(|start| self.graph.path(start, self.selected?, scope));
+        self.neighbors = self
+            .selected
+            .map(|i| self.graph.project(i, self.mode, scope))
+            .unwrap_or_default();
+        self.inv.path = self
+            .inv
+            .origin
+            .as_ref()
+            .and_then(|id| self.graph.index(id))
+            .and_then(|start| {
+                let end = self.selected?;
+                if self.inv.impact.as_ref() == Some(&self.graph.nodes[end].id) {
+                    self.graph.impact_path(&self.inv.impact_walk, start, end)
+                } else {
+                    self.graph.path(start, end, scope)
+                }
+            });
     }
 
     fn select(&mut self, index: usize) {
+        self.inv.inspect = None;
         if let Some(i) = self.selected {
-            if index == i { return; }
-            if self.history.len() == 100 { self.history.remove(0); }
+            if index == i {
+                return;
+            }
+            if self.history.len() == 100 {
+                self.history.remove(0);
+            }
             self.history.push(self.graph.nodes[i].id.clone());
         }
         self.selected = Some(index);
@@ -128,15 +188,6 @@ impl State {
                 self.project();
                 break;
             }
-        }
-    }
-
-    fn source(&mut self) {
-        if let Some(root) = &self.root
-            && let Some(i) = self.selected
-            && let Some(at) = &self.graph.nodes[i].at
-        {
-            self.request(Request::Source(root.join(&at.file), at.line, at.column));
         }
     }
 
@@ -160,16 +211,33 @@ fn main() {
         on_key: Some(State::key),
         min_size: Some((1040.0, 580.0)),
         ..AppSpec::new("Visual Effect", (1440.0, 900.0), State::new, view::window)
-    }).tab_visits_controls(true);
+    })
+    .tab_visits_controls(true);
     let mut args = std::env::args_os().skip(1).peekable();
-    let root = args.next_if(|arg| !arg.to_string_lossy().starts_with('-'))
-        .and_then(|path| std::path::absolute(path).ok());
+    let root = args
+        .next_if(|arg| !arg.to_string_lossy().starts_with('-'))
+        .and_then(|path| {
+            std::fs::canonicalize(&path)
+                .or_else(|_| std::path::absolute(path))
+                .ok()
+        });
+    let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if cfg!(debug_assertions) && rune::tooling::Args::parse_from(args.clone()).headless() {
+        let mut state = State::new();
+        if let Some(path) = root {
+            state.open(path);
+        }
+        app.args(args).init(move || state).run();
+        return;
+    }
     let worker = worker::connect(app.handle());
-    app.args(args.map(|arg| arg.to_string_lossy().into_owned()))
+    app.args(args)
         .init(move || {
             let mut state = State::new();
             state.worker = Some(worker);
-            if let Some(path) = root { state.open(path); }
+            if let Some(path) = root {
+                state.open(path);
+            }
             state
         })
         .run();

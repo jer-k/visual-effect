@@ -27,13 +27,18 @@ enum Visit {
 impl Tree {
     pub fn rebuild(&mut self, graph: &Graph, root: Option<usize>, scope: Option<&HashSet<usize>>) {
         self.rows.clear();
-        let Some(start) = root.filter(|_| self.open) else { return; };
+        let Some(start) = root.filter(|_| self.open) else {
+            return;
+        };
         let mut visited = HashSet::new();
         let mut ancestors = HashSet::new();
         let mut stack = vec![Visit::Enter(start, None)];
         while let Some(item) = stack.pop() {
             let (i, via) = match item {
-                Visit::Leave(i) => { ancestors.remove(&i); continue; }
+                Visit::Leave(i) => {
+                    ancestors.remove(&i);
+                    continue;
+                }
                 Visit::Enter(i, via) => (i, via),
             };
             let depth = ancestors.len();
@@ -45,14 +50,22 @@ impl Tree {
             } else if !visited.insert(i) {
                 Some("Already listed")
             } else {
-                let edges = if self.upstream { &graph.incoming[i] } else { &graph.outgoing[i] };
+                let edges = if self.upstream {
+                    &graph.incoming[i]
+                } else {
+                    &graph.outgoing[i]
+                };
                 let mut children = vec![];
                 let mut seen = HashSet::new();
                 for &j in edges {
                     let link = &graph.links[j];
-                    if !link.allowed(scope) { continue; }
+                    if !link.allowed(scope) {
+                        continue;
+                    }
                     let child = if self.upstream { link.from } else { link.to };
-                    if seen.insert(child) { children.push(Visit::Enter(child, Some(j))); }
+                    if seen.insert(child) {
+                        children.push(Visit::Enter(child, Some(j)));
+                    }
                 }
                 if !children.is_empty() {
                     toggle = Some(open);
@@ -64,7 +77,14 @@ impl Tree {
                 }
                 None
             };
-            self.rows.push(Branch { key: format!("branch-{i}-{via:?}"), node: i, depth, via, note, toggle });
+            self.rows.push(Branch {
+                key: format!("branch-{i}-{via:?}"),
+                node: i,
+                depth,
+                via,
+                note,
+                toggle,
+            });
         }
     }
 }
@@ -72,14 +92,20 @@ impl Tree {
 impl State {
     pub fn show_tree(&mut self, open: bool, upstream: bool) {
         self.tree.open = open;
-        if self.tree.upstream != upstream { self.tree.expanded.clear(); }
+        if self.tree.upstream != upstream {
+            self.tree.expanded.clear();
+        }
         self.tree.upstream = upstream;
-        self.tree.rebuild(&self.graph, self.selected, self.inv.layers.as_ref());
+        self.tree
+            .rebuild(&self.graph, self.selected, self.inv.layers.as_ref());
     }
 
     pub fn expand(&mut self, node: usize, expanded: bool) {
-        self.tree.expanded.insert(self.graph.nodes[node].id.clone(), expanded);
-        self.tree.rebuild(&self.graph, self.selected, self.inv.layers.as_ref());
+        self.tree
+            .expanded
+            .insert(self.graph.nodes[node].id.clone(), expanded);
+        self.tree
+            .rebuild(&self.graph, self.selected, self.inv.layers.as_ref());
     }
 }
 
@@ -102,8 +128,12 @@ mod tests {
                 { "from": "b", "to": "c", "kind": "references" },
                 { "from": "a", "to": "c", "kind": "references" }
             ]
-        })).unwrap();
-        let mut tree = Tree { open: true, ..Default::default() };
+        }))
+        .unwrap();
+        let mut tree = Tree {
+            open: true,
+            ..Default::default()
+        };
         tree.rebuild(&graph, Some(0), None);
         assert_eq!(tree.rows.len(), 5);
         assert_eq!(tree.rows[2].note, Some("Cycle in links"));

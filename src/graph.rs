@@ -8,38 +8,90 @@ use std::{
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    Service, Layer, Effect, Stream, Error, Schema, Endpoint, Handler, Component, Group, Tool, Domain, Helper,
+    Service,
+    Layer,
+    Effect,
+    Stream,
+    Error,
+    Schema,
+    Endpoint,
+    Handler,
+    Component,
+    Group,
+    Tool,
+    Domain,
+    Helper,
 }
 
 impl Kind {
     pub const ALL: [Self; 13] = [
-        Self::Service, Self::Layer, Self::Effect, Self::Stream, Self::Error,
-        Self::Schema, Self::Endpoint, Self::Handler, Self::Component, Self::Group, Self::Tool, Self::Domain, Self::Helper,
+        Self::Service,
+        Self::Layer,
+        Self::Effect,
+        Self::Stream,
+        Self::Error,
+        Self::Schema,
+        Self::Endpoint,
+        Self::Handler,
+        Self::Component,
+        Self::Group,
+        Self::Tool,
+        Self::Domain,
+        Self::Helper,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Service => "Service", Self::Layer => "Layer", Self::Effect => "Effect",
-            Self::Stream => "Stream", Self::Error => "Error", Self::Schema => "Schema",
-            Self::Endpoint => "Endpoint", Self::Handler => "Handler",
-            Self::Component => "Component", Self::Group => "API group", Self::Tool => "MCP tool", Self::Domain => "Domain", Self::Helper => "Helper",
+            Self::Service => "Service",
+            Self::Layer => "Layer",
+            Self::Effect => "Effect",
+            Self::Stream => "Stream",
+            Self::Error => "Error",
+            Self::Schema => "Schema",
+            Self::Endpoint => "Endpoint",
+            Self::Handler => "Handler",
+            Self::Component => "Component",
+            Self::Group => "API group",
+            Self::Tool => "MCP tool",
+            Self::Domain => "Domain",
+            Self::Helper => "Helper",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Service => "A capability requested by other code. Follow a provider to see how it is built.",
-            Self::Layer => "Constructs services. Its input shows what the caller still needs to supply.",
-            Self::Effect => "A computation or a function returning one. Its error type lists failures that can escape.",
-            Self::Stream => "A sequence of values. Its environment is needed while the stream runs.",
-            Self::Error => "Follow incoming links to see where this failure can escape or is mentioned.",
+            Self::Service => {
+                "A capability requested by other code. Follow a provider to see how it is built."
+            }
+            Self::Layer => {
+                "Constructs services. Its input shows what the caller still needs to supply."
+            }
+            Self::Effect => {
+                "A computation or a function returning one. Its error type lists failures that can escape."
+            }
+            Self::Stream => {
+                "A sequence of values. Its environment is needed while the stream runs."
+            }
+            Self::Error => {
+                "Follow incoming links to see where this failure can escape or is mentioned."
+            }
             Self::Schema => "Describes a data shape. Incoming links show where it is referenced.",
             Self::Endpoint => "An HTTP contract. Follow its handler toward the implementation.",
-            Self::Handler => "An endpoint callback. The registration layer may supply services shared with other handlers.",
-            Self::Component => "An Effect UI component. Follow its queries, child components and other references.",
-            Self::Helper => "A local function referenced by indexed code. Inspect branches and returned values here.",
-            Self::Tool => "An area-based MCP tool. Its operation is matched by group and endpoint name.",
-            Self::Domain => "Groups local symbols by feature directory or module. Links count references crossing this boundary.",
+            Self::Handler => {
+                "An endpoint callback. The registration layer may supply services shared with other handlers."
+            }
+            Self::Component => {
+                "An Effect UI component. Follow its queries, child components and other references."
+            }
+            Self::Helper => {
+                "A local function referenced by indexed code. Inspect branches and returned values here."
+            }
+            Self::Tool => {
+                "An area-based MCP tool. Its operation is matched by group and endpoint name."
+            }
+            Self::Domain => {
+                "Groups local symbols by feature directory or module. Links count references crossing this boundary."
+            }
             Self::Group => "A named collection of HTTP endpoints.",
         }
     }
@@ -76,23 +128,6 @@ pub struct Node {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub issues: Vec<String>,
-}
-
-impl Node {
-    pub fn matches(&self, query: &str) -> Option<u8> {
-        if query.is_empty() { return Some(0); }
-        let name = self.name.to_lowercase();
-        if name == query { return Some(0); }
-        if name.contains(query) { return Some(1); }
-        let contains = |v: &str| v.to_lowercase().contains(query);
-        if self.detail.as_deref().is_some_and(contains) { return Some(2); }
-        if self.steps.iter().any(|s| contains(&s.text) || contains(&s.label)) { return Some(3); }
-        if self.at.as_ref().is_some_and(|at| contains(&at.file)) || contains(&self.domain) {
-            return Some(4);
-        }
-        [self.error.as_deref(), self.input.as_deref(), self.output.as_deref()]
-            .into_iter().flatten().any(contains).then_some(5)
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +175,8 @@ pub struct Graph {
     pub outgoing: Vec<Vec<usize>>,
     pub incoming: Vec<Vec<usize>>,
     ids: HashMap<String, usize>,
+    pub search: Vec<crate::search::SearchEntry>,
+    shared: HashSet<usize>,
 }
 
 impl From<Snapshot> for Graph {
@@ -147,24 +184,53 @@ impl From<Snapshot> for Graph {
         let count = snapshot.nodes.len();
         let mut graph = Self {
             files: snapshot.files,
-            ids: snapshot.nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect(),
+            ids: snapshot
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.id.clone(), i))
+                .collect(),
+            search: snapshot
+                .nodes
+                .iter()
+                .map(crate::search::SearchEntry::from)
+                .collect(),
+            shared: HashSet::new(),
             nodes: snapshot.nodes,
             incoming: vec![vec![]; count],
             outgoing: vec![vec![]; count],
             links: Vec::with_capacity(snapshot.edges.len()),
         };
         for edge in snapshot.edges {
-            let (Some(mut from), Some(mut to)) = (graph.index(&edge.from), graph.index(&edge.to)) else {
+            let (Some(mut from), Some(mut to)) = (graph.index(&edge.from), graph.index(&edge.to))
+            else {
                 continue;
             };
             let label = if edge.kind == "provides" {
                 std::mem::swap(&mut from, &mut to);
                 "provided by".to_owned()
-            } else { edge.kind };
+            } else {
+                edge.kind
+            };
             let index = graph.links.len();
             graph.outgoing[from].push(index);
             graph.incoming[to].push(index);
-            graph.links.push(Link { from, to, label, at: edge.at });
+            graph.links.push(Link {
+                from,
+                to,
+                label,
+                at: edge.at,
+            });
+        }
+        for (i, links) in graph.incoming.iter().enumerate() {
+            if links
+                .iter()
+                .filter(|&&j| graph.links[j].label == "provided by")
+                .nth(1)
+                .is_some()
+            {
+                graph.shared.insert(i);
+            }
         }
         graph
     }
@@ -201,11 +267,28 @@ pub struct Changes {
 }
 
 impl Graph {
-    pub fn index(&self, id: &str) -> Option<usize> { self.ids.get(id).copied() }
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.ids.get(id).copied()
+    }
 
     pub fn initial(&self) -> Option<usize> {
-        self.nodes.iter().position(|n| n.kind == Kind::Endpoint)
-            .or_else(|| self.nodes.iter().position(|n| n.kind == Kind::Service && n.at.is_some()))
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == Kind::Endpoint && n.name.starts_with("GET "))
+            .max_by_key(|(i, n)| {
+                (
+                    self.incoming[*i].len().min(4),
+                    std::cmp::Reverse(n.name.len()),
+                )
+            })
+            .map(|(i, _)| i)
+            .or_else(|| self.nodes.iter().position(|n| n.kind == Kind::Endpoint))
+            .or_else(|| {
+                self.nodes
+                    .iter()
+                    .position(|n| n.kind == Kind::Service && n.at.is_some())
+            })
             .or_else(|| self.nodes.iter().position(|n| n.kind == Kind::Layer))
             .or_else(|| (!self.nodes.is_empty()).then_some(0))
     }
@@ -219,7 +302,11 @@ impl Graph {
         let mut left = BTreeSet::new();
         let mut right = BTreeSet::new();
         let kind = self.nodes[index].kind;
-        let all = mode == Mode::Links || !matches!(kind, Kind::Service | Kind::Layer | Kind::Effect | Kind::Stream);
+        let all = mode == Mode::Links
+            || !matches!(
+                kind,
+                Kind::Service | Kind::Layer | Kind::Effect | Kind::Stream
+            );
         let right_label = if kind == Kind::Layer && mode == Mode::Composition {
             "references"
         } else {
@@ -227,19 +314,25 @@ impl Graph {
         };
         for &j in &self.incoming[index] {
             let link = &self.links[j];
-            if !link.allowed(scope) { continue; }
-            if all || match (kind, mode) {
-                (Kind::Service, _) => link.label == "requires",
-                (Kind::Layer, Mode::Composition) => link.label == "references",
-                (Kind::Layer, _) => link.label == "provided by",
-                _ => false,
-            } {
+            if !link.allowed(scope) {
+                continue;
+            }
+            if all
+                || match (kind, mode) {
+                    (Kind::Service, _) => link.label == "requires",
+                    (Kind::Layer, Mode::Composition) => link.label == "references",
+                    (Kind::Layer, _) => link.label == "provided by",
+                    _ => false,
+                }
+            {
                 left.insert(link.from);
             }
         }
         for &j in &self.outgoing[index] {
             let link = &self.links[j];
-            if !link.allowed(scope) { continue; }
+            if !link.allowed(scope) {
+                continue;
+            }
             if all {
                 right.insert(link.to);
             } else if kind == Kind::Service && link.label == "provided by" {
@@ -248,14 +341,19 @@ impl Graph {
                 } else {
                     for &k in &self.outgoing[link.to] {
                         let input = &self.links[k];
-                        if input.label == "requires" && input.to != index { right.insert(input.to); }
+                        if input.label == "requires" && input.to != index {
+                            right.insert(input.to);
+                        }
                     }
                 }
             } else if link.label == right_label {
                 right.insert(link.to);
             }
         }
-        Neighbors { left: left.into_iter().collect(), right: right.into_iter().collect() }
+        Neighbors {
+            left: left.into_iter().collect(),
+            right: right.into_iter().collect(),
+        }
     }
 
     pub fn layer_scope(&self, start: usize) -> HashSet<usize> {
@@ -264,32 +362,67 @@ impl Graph {
         while let Some(i) = queue.pop() {
             for &j in &self.outgoing[i] {
                 let link = &self.links[j];
-                if link.label == "references" && layers.insert(link.to) { queue.push(link.to); }
+                if link.label == "references" && layers.insert(link.to) {
+                    queue.push(link.to);
+                }
             }
         }
         layers
     }
 
     // Breadth-first traversal retains the exact evidence edge for each hop.
-    pub fn walk(&self, start: usize, reverse: bool, scope: Option<&HashSet<usize>>) -> Walk {
-        let mut walk = Walk { via: vec![None; self.nodes.len()], order: Vec::new() };
+    pub fn walk(
+        &self,
+        start: usize,
+        reverse: bool,
+        include_shared: bool,
+        scope: Option<&HashSet<usize>>,
+    ) -> Walk {
+        let mut walk = Walk {
+            via: vec![None; self.nodes.len()],
+            distance: HashMap::new(),
+        };
         let mut queue = VecDeque::from([start]);
         while let Some(i) = queue.pop_front() {
-            for &j in if reverse { &self.incoming[i] } else { &self.outgoing[i] } {
+            for &j in if reverse {
+                &self.incoming[i]
+            } else {
+                &self.outgoing[i]
+            } {
                 let link = &self.links[j];
-                if !link.allowed(scope) { continue; }
+                if !link.allowed(scope) {
+                    continue;
+                }
+                // A merged layer can re-export unrelated services. Keep it as a
+                // consumer but avoid jumping back to every service in its output.
+                if reverse
+                    && !include_shared
+                    && i != start
+                    && link.label == "provided by"
+                    && self.shared.contains(&i)
+                {
+                    continue;
+                }
                 let next = if reverse { link.from } else { link.to };
-                if next == start || walk.via[next].is_some() { continue; }
+                if next == start || walk.via[next].is_some() {
+                    continue;
+                }
                 walk.via[next] = Some(j);
-                walk.order.push(next);
+                walk.distance
+                    .insert(next, walk.distance.get(&i).copied().unwrap_or(0) + 1);
                 queue.push_back(next);
             }
         }
         walk
     }
 
-    pub fn path(&self, start: usize, end: usize, scope: Option<&HashSet<usize>>) -> Option<Vec<usize>> {
-        let walk = self.walk(start, false, scope);
+    pub fn path(
+        &self,
+        start: usize,
+        end: usize,
+        scope: Option<&HashSet<usize>>,
+    ) -> Option<Vec<usize>> {
+        let walk = self.walk(start, false, true, scope);
         let mut cursor = end;
         let mut result = vec![];
         while cursor != start {
@@ -301,24 +434,63 @@ impl Graph {
         Some(result)
     }
 
+    /// Recover the same witnesses used to compute the displayed consumer distance.
+    pub fn impact_path(&self, walk: &Walk, start: usize, root: usize) -> Option<Vec<usize>> {
+        let mut cursor = start;
+        let mut result = Vec::new();
+        while cursor != root {
+            let j = walk.via[cursor]?;
+            result.push(j);
+            cursor = self.links[j].to;
+        }
+        Some(result)
+    }
+
     pub fn baseline(&self) -> Baseline {
-        self.nodes.iter().enumerate().filter(|(_, n)| n.kind != Kind::Domain).map(|(i, node)| {
-            let mut hash = DefaultHasher::new();
-            (&node.revision, &node.output, &node.input, &node.error, &node.detail).hash(&mut hash);
-            let mut links: Vec<_> = self.outgoing[i].iter().map(|&j| {
-                let link = &self.links[j];
-                (&link.label, &self.nodes[link.to].id)
-            }).collect();
-            links.sort_unstable();
-            links.hash(&mut hash);
-            for step in &node.steps { step.text.hash(&mut hash); }
-            let labels = self.outgoing[i].iter().map(|&j| {
-                let link = &self.links[j];
-                let target = &self.nodes[link.to];
-                format!("{} · {} ({})", link.label, target.name, target.domain)
-            }).collect();
-            (node.id.clone(), Previous { name: node.name.clone(), hash: hash.finish(), links: labels })
-        }).collect()
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind != Kind::Domain)
+            .map(|(i, node)| {
+                let mut hash = DefaultHasher::new();
+                (
+                    &node.revision,
+                    &node.output,
+                    &node.input,
+                    &node.error,
+                    &node.detail,
+                )
+                    .hash(&mut hash);
+                let mut links: Vec<_> = self.outgoing[i]
+                    .iter()
+                    .map(|&j| {
+                        let link = &self.links[j];
+                        (&link.label, &self.nodes[link.to].id)
+                    })
+                    .collect();
+                links.sort_unstable();
+                links.hash(&mut hash);
+                for step in &node.steps {
+                    step.text.hash(&mut hash);
+                }
+                let labels = self.outgoing[i]
+                    .iter()
+                    .map(|&j| {
+                        let link = &self.links[j];
+                        let target = &self.nodes[link.to];
+                        format!("{} · {} ({})", link.label, target.name, target.domain)
+                    })
+                    .collect();
+                (
+                    node.id.clone(),
+                    Previous {
+                        name: node.name.clone(),
+                        hash: hash.finish(),
+                        links: labels,
+                    },
+                )
+            })
+            .collect()
     }
 
     pub fn changes(&self, before: &Baseline) -> Changes {
@@ -326,18 +498,29 @@ impl Graph {
         for (id, current) in self.baseline() {
             let i = self.ids[&id];
             match before.get(&id) {
-                None => { delta.added.insert(i); }
+                None => {
+                    delta.added.insert(i);
+                }
                 Some(old) if old.hash != current.hash => {
                     delta.modified.insert(i);
-                    let removed = old.links.difference(&current.links).map(|v| format!("− {v}"));
-                    let added = current.links.difference(&old.links).map(|v| format!("+ {v}"));
+                    let removed = old
+                        .links
+                        .difference(&current.links)
+                        .map(|v| format!("− {v}"));
+                    let added = current
+                        .links
+                        .difference(&old.links)
+                        .map(|v| format!("+ {v}"));
                     delta.wiring.insert(i, removed.chain(added).collect());
                 }
                 _ => {}
             }
         }
-        delta.removed = before.iter().filter(|(id, _)| !self.ids.contains_key(*id))
-            .map(|(_, previous)| previous.name.clone()).collect();
+        delta.removed = before
+            .iter()
+            .filter(|(id, _)| !self.ids.contains_key(*id))
+            .map(|(_, previous)| previous.name.clone())
+            .collect();
         delta.removed.sort();
         delta
     }
@@ -349,9 +532,10 @@ impl Link {
     }
 }
 
+#[derive(Default)]
 pub struct Walk {
     via: Vec<Option<usize>>,
-    pub order: Vec<usize>,
+    pub distance: HashMap<usize, usize>,
 }
 #[cfg(test)]
 mod tests {
@@ -375,7 +559,8 @@ mod tests {
                 { "from": "live", "to": "recipe", "kind": "references" },
                 { "from": "live", "to": "service", "kind": "provides" }
             ]
-        })).unwrap();
+        }))
+        .unwrap();
         let deps = graph.neighbors(0, Mode::Dependencies);
         assert_eq!(deps.left, [3]);
         assert_eq!(deps.right, [2]);
@@ -413,7 +598,8 @@ mod investigation_tests {
                 { "from": "dep", "to": "service", "kind": "uses" },
                 { "from": "entry", "to": "demo", "kind": "references" }
             ]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -426,9 +612,50 @@ mod investigation_tests {
         assert_eq!(scope, HashSet::from([4, 6]));
         assert!(graph.path(0, 5, Some(&scope)).is_none());
         assert_eq!(graph.project(2, Mode::Composition, Some(&scope)).right, [4]);
-        assert!(graph.walk(5, true, None).order.contains(&0));
-        assert!(!graph.walk(5, true, Some(&scope)).order.contains(&0));
-        assert_eq!(graph.nodes[0].matches("unavailable"), Some(3));
+        assert!(graph.walk(5, true, false, None).distance.contains_key(&0));
+        assert!(
+            !graph
+                .walk(5, true, false, Some(&scope))
+                .distance
+                .contains_key(&0)
+        );
+    }
+
+    #[test]
+    fn matches_literal_and_combined_queries_without_losing_exact_names() {
+        let graph = fixture();
+        assert_eq!(graph.search[0].matches("unavailable"), Some(4));
+        assert!(graph.search[0].matches("effect show unavailable").is_some());
+        assert_eq!(graph.search[0].matches("show missing"), None);
+        assert!(graph.search[2].matches("weather") < graph.search[1].matches("weather"));
+    }
+
+    #[test]
+    fn merged_outputs_are_optional_for_indirect_impact() {
+        let graph: Graph = serde_json::from_value(serde_json::json!({
+            "files": 1,
+            "nodes": [
+                {"id":"entry","name":"App","kind":"layer"},
+                {"id":"weather","name":"Weather","kind":"service"},
+                {"id":"store","name":"Store","kind":"service"},
+                {"id":"db","name":"DB","kind":"service"}
+            ],
+            "edges": [
+                {"from":"entry","to":"store","kind":"provides"},
+                {"from":"entry","to":"weather","kind":"provides"},
+                {"from":"entry","to":"db","kind":"requires"}
+            ]
+        }))
+        .unwrap();
+        let impact = graph.walk(3, true, false, None);
+        assert_eq!(impact.distance.len(), 1);
+        assert_eq!(graph.impact_path(&impact, 1, 3), None);
+        assert_eq!(
+            graph.impact_path(&graph.walk(3, true, true, None), 1, 3),
+            Some(vec![1, 2])
+        );
+        assert_eq!(graph.walk(3, true, true, None).distance[&1], 2);
+        assert_eq!(graph.walk(0, true, false, None).distance.len(), 2);
     }
 
     #[test]

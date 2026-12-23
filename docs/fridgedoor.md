@@ -1,8 +1,9 @@
 # Following weather through Fridgedoor
 
-Open the entire Fridgedoor checkout. The names below come from reading the
-source. Use this walkthrough to check the analyzer and UI during the first
-live pass. No runtime incident is assumed.
+Open the entire Fridgedoor checkout. The weather feature is a useful
+investigation example because several conditions can produce an unavailable
+reading even when the request succeeds. This walkthrough uses static
+analysis and does not assume a production incident.
 
 ## Start with what the user observed
 
@@ -19,6 +20,11 @@ belong to a different domain. Clear the sidebar filter to search everywhere.
 
 ## Follow one read
 
+Search for `TodayWeather` and press Return. Choose **Trace from here**,
+enter `WeatherProvider` and press Return. Check the two inferred links
+at the HTTP boundary before drawing conclusions. Select any hop to inspect
+its evidence while keeping the complete path visible.
+
 Start at `TodayWeather` in the web app and look for `GetWeather`. Its query
 layer calls `api.weather.get()`. Inspect `weatherRead` for the client timeout
 and conversion to `WeatherReadFailed`. An error at this boundary can hide
@@ -31,7 +37,7 @@ and operation name is a useful clue and can be ambiguous across APIs.
 
 The handler obtains `WeatherService`. Follow `WeatherService.layer` to
 `make` in `apps/server/src/weather/service.ts`. Several features use the
-same factory name, so check the path. Inspect `make.get` and `make.reading`.
+same factory name, so check the path. Search for `weather make.get` and `weather make.reading`.
 The latter is an ordinary helper. **Steps** should expose these decisions.
 
 - Without a location the status is `disabled`.

@@ -1,5 +1,9 @@
 //! Investigation state. Only stable symbol IDs survive an analyzer refresh.
-use crate::{State, graph::{Baseline, Changes, Graph, Kind, Location}, worker::Request};
+use crate::{
+    State,
+    graph::{Baseline, Changes, Graph, Kind, Location, Walk},
+    worker::Request,
+};
 use rune::{FileDialogOptions, Tx};
 use std::collections::HashSet;
 
@@ -29,9 +33,12 @@ pub struct Investigation {
     pub entry: Option<String>,
     pub layers: Option<HashSet<usize>>,
     pub impact: Option<String>,
-    pub affected: HashSet<usize>,
+    pub impact_walk: Walk,
+    pub include_shared: bool,
     pub origin: Option<String>,
     pub path: Option<Vec<usize>>,
+    pub inspect: Option<usize>,
+    pub expanded_types: [bool; 3],
     pub baseline: Option<Baseline>,
     pub changes: Changes,
 }
@@ -44,19 +51,34 @@ impl Investigation {
             self.baseline = Some(graph.baseline());
         }
         for pin in [&mut self.entry, &mut self.impact, &mut self.origin] {
-            if pin.as_ref().is_some_and(|id| graph.index(id).is_none()) { *pin = None; }
+            if pin.as_ref().is_some_and(|id| graph.index(id).is_none()) {
+                *pin = None;
+            }
         }
-        if self.impact.is_none() && self.list == List::Impact { self.list = List::All; }
-        if self.domain.as_ref().is_some_and(|domain| !graph.nodes.iter().any(|n| &n.domain == domain)) {
+        if self.impact.is_none() && self.list == List::Impact {
+            self.list = List::All;
+        }
+        if self
+            .domain
+            .as_ref()
+            .is_some_and(|domain| !graph.nodes.iter().any(|n| &n.domain == domain))
+        {
             self.domain = None;
         }
         self.scope(graph);
     }
 
     fn scope(&mut self, graph: &Graph) {
-        self.layers = self.entry.as_ref().and_then(|id| graph.index(id)).map(|i| graph.layer_scope(i));
-        self.affected = self.impact.as_ref().and_then(|id| graph.index(id))
-            .map(|i| graph.walk(i, true, self.layers.as_ref()).order.into_iter().collect())
+        self.layers = self
+            .entry
+            .as_ref()
+            .and_then(|id| graph.index(id))
+            .map(|i| graph.layer_scope(i));
+        self.impact_walk = self
+            .impact
+            .as_ref()
+            .and_then(|id| graph.index(id))
+            .map(|i| graph.walk(i, true, self.include_shared, self.layers.as_ref()))
             .unwrap_or_default();
     }
 }
@@ -65,23 +87,51 @@ impl State {
     pub fn search(&mut self) {
         let query = self.query.text.trim().to_lowercase();
         let inv = &self.inv;
-        let mut matches: Vec<_> = self.graph.nodes.iter().enumerate().filter_map(|(i, node)| {
-            if self.filter.is_some_and(|kind| node.kind != kind)
-                || (node.kind == Kind::Domain && self.filter != Some(Kind::Domain))
-                || inv.domain.as_ref().is_some_and(|domain| &node.domain != domain) {
-                return None;
-            }
-            let include = match inv.list {
-                List::All => true,
-                List::Checks => !node.issues.is_empty(),
-                List::Changes => inv.changes.added.contains(&i) || inv.changes.modified.contains(&i),
-                List::Impact => inv.affected.contains(&i),
-            };
-            if !include { return None; }
-            node.matches(&query).map(|rank| (rank, i))
-        }).collect();
+        let initial = if query.is_empty() && inv.list == List::All {
+            self.graph.initial()
+        } else {
+            None
+        };
+        let mut matches: Vec<_> = self
+            .graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                if self.filter.is_some_and(|kind| node.kind != kind)
+                    || (node.kind == Kind::Domain && self.filter != Some(Kind::Domain))
+                    || inv
+                        .domain
+                        .as_ref()
+                        .is_some_and(|domain| &node.domain != domain)
+                {
+                    return None;
+                }
+                let include = match inv.list {
+                    List::All => true,
+                    List::Checks => !node.issues.is_empty(),
+                    List::Changes => {
+                        inv.changes.added.contains(&i) || inv.changes.modified.contains(&i)
+                    }
+                    List::Impact => inv.impact_walk.distance.contains_key(&i),
+                };
+                if !include {
+                    return None;
+                }
+                let distance = inv
+                    .impact_walk
+                    .distance
+                    .get(&i)
+                    .copied()
+                    .unwrap_or_default();
+                let external = node.at.is_none() && node.kind != Kind::Domain;
+                self.graph.search[i]
+                    .matches(&query)
+                    .map(|rank| (rank, distance, Some(i) != initial, external, i))
+            })
+            .collect();
         matches.sort_unstable();
-        self.results = matches.into_iter().map(|(_, i)| i).collect();
+        self.results = matches.into_iter().map(|(_, _, _, _, i)| i).collect();
     }
 
     pub fn reset_search(&mut self) {
@@ -91,7 +141,7 @@ impl State {
         self.inv.choosing = false;
         self.inv.list = List::All;
         self.inv.impact = None;
-        self.inv.affected.clear();
+        self.inv.impact_walk = Walk::default();
         self.search();
     }
 
@@ -101,7 +151,7 @@ impl State {
         self.filter = None;
         if list != List::Impact {
             self.inv.impact = None;
-            self.inv.affected.clear();
+            self.inv.impact_walk = Walk::default();
         }
         self.search();
     }
@@ -113,6 +163,7 @@ impl State {
             self.inv.domain = None;
             self.inv.list = List::All;
             self.inv.impact = None;
+            self.inv.impact_walk = Walk::default();
             self.query.clear();
         }
         self.search();
@@ -123,6 +174,12 @@ impl State {
         self.inv.impact = Some(self.graph.nodes[i].id.clone());
         self.inv.scope(&self.graph);
         self.show_list(List::Impact);
+    }
+
+    pub fn toggle_shared(&mut self) {
+        self.inv.include_shared = !self.inv.include_shared;
+        self.inv.scope(&self.graph);
+        self.search();
     }
 
     pub fn restrict(&mut self, layer: Option<usize>) {
@@ -136,7 +193,9 @@ impl State {
         self.inv.origin = from.map(|i| self.graph.nodes[i].id.clone());
         if let Some(i) = from {
             self.reset_search();
-            if self.graph.nodes[i].kind == Kind::Domain { self.set_kind(Some(Kind::Domain)); }
+            if self.graph.nodes[i].kind == Kind::Domain {
+                self.set_kind(Some(Kind::Domain));
+            }
         }
         self.project();
     }
@@ -154,16 +213,21 @@ impl State {
     }
 
     pub fn export(&mut self, tx: &mut Tx) {
-        let Some(i) = self.selected else { return; };
+        let Some(i) = self.inv.inspect.or(self.selected) else {
+            return;
+        };
         let report = crate::report::markdown(self, i);
-        tx.save_file(FileDialogOptions {
-            title: "Save investigation".into(),
-            file_name: Some("visual-effect.md".into()),
-            ..FileDialogOptions::default()
-        }, move |s: &mut State, result, _| match result {
-            Ok(Some(path)) => s.request(Request::Save(path, report)),
-            Ok(None) => {}
-            Err(error) => s.notice = Some(error.to_string()),
-        });
+        tx.save_file(
+            FileDialogOptions {
+                title: "Save investigation".into(),
+                file_name: Some("visual-effect.md".into()),
+                ..FileDialogOptions::default()
+            },
+            move |s: &mut State, result, _| match result {
+                Ok(Some(path)) => s.request(Request::Save(path, report)),
+                Ok(None) => {}
+                Err(error) => s.notice = Some(error.to_string()),
+            },
+        );
     }
 }
