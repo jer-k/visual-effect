@@ -14,6 +14,7 @@ use std::{
 pub enum Request {
     Open(PathBuf, u64),
     Source(PathBuf, usize, usize),
+    Save(PathBuf, String),
 }
 
 #[derive(Deserialize)]
@@ -121,6 +122,11 @@ pub fn connect(handle: AppHandle<State>) -> Sender<Request> {
                         Err(error) => handle.update(move |s, _| {
                             s.failed(generation, format!("Cannot start the Node analyzer. {error}"));
                         }),
+                    }
+                }
+                Request::Save(path, report) => {
+                    if let Err(error) = fs::write(path, report) {
+                        handle.update(move |s, _| s.notice = Some(format!("Could not save report. {error}")));
                     }
                 }
                 Request::Source(path, line, column) => {

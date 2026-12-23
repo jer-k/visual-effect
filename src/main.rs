@@ -1,7 +1,10 @@
 //! Visual Effect, a local explorer for Effect v4 TypeScript projects.
 #![forbid(unsafe_code)]
 
+mod explore;
 mod graph;
+mod report;
+mod tree;
 mod view;
 mod worker;
 
@@ -13,12 +16,15 @@ use worker::Request;
 struct State {
     worker: Option<Sender<Request>>,
     projects: Vec<PathBuf>,
+    recent_open: bool,
     root: Option<PathBuf>,
     generation: u64,
     loading: bool,
     notice: Option<String>,
     preference_error: Option<String>,
     graph: Graph,
+    inv: explore::Investigation,
+    tree: tree::Tree,
     selected: Option<usize>,
     history: Vec<String>,
     neighbors: Neighbors,
@@ -33,9 +39,9 @@ struct State {
 impl State {
     fn new() -> Self {
         Self {
-            worker: None, projects: vec![], root: None, generation: 0, loading: false,
+            worker: None, projects: vec![], recent_open: false, root: None, generation: 0, loading: false,
             notice: None, preference_error: None, graph: Graph::default(), selected: None,
-            history: vec![], neighbors: Neighbors::default(), mode: Mode::Dependencies,
+            history: vec![], neighbors: Neighbors::default(), mode: Mode::Links, inv: explore::Investigation::default(), tree: tree::Tree::default(),
             filter: None, query: TextEdit::new(""), results: vec![], zoom: 1.0, pages: [0, 0],
         }
     }
@@ -57,11 +63,15 @@ impl State {
     }
 
     fn open(&mut self, root: PathBuf) {
+        self.recent_open = false;
         if self.root.as_ref() != Some(&root) {
             self.query.clear();
             self.filter = None;
             self.selected = None;
             self.history.clear();
+            self.inv = explore::Investigation::default();
+            self.tree = tree::Tree::default();
+            self.mode = Mode::Links;
             self.zoom = 1.0;
             self.replace(Graph::default());
         }
@@ -86,6 +96,7 @@ impl State {
     fn replace(&mut self, graph: Graph) {
         self.selected = self.selected.and_then(|i| graph.index(&self.graph.nodes[i].id))
             .or_else(|| graph.initial());
+        self.inv.update(&graph);
         self.graph = graph;
         self.project();
         self.search();
@@ -93,7 +104,11 @@ impl State {
 
     fn project(&mut self) {
         self.pages = [0, 0];
-        self.neighbors = self.selected.map(|i| self.graph.neighbors(i, self.mode)).unwrap_or_default();
+        let scope = self.inv.layers.as_ref();
+        self.tree.rebuild(&self.graph, self.selected, scope);
+        self.neighbors = self.selected.map(|i| self.graph.project(i, self.mode, scope)).unwrap_or_default();
+        self.inv.path = self.inv.origin.as_ref().and_then(|id| self.graph.index(id))
+            .and_then(|start| self.graph.path(start, self.selected?, scope));
     }
 
     fn select(&mut self, index: usize) {
@@ -116,15 +131,6 @@ impl State {
         }
     }
 
-    fn search(&mut self) {
-        let query = self.query.text.trim().to_lowercase();
-        self.results = self.graph.nodes.iter().enumerate()
-            .filter(|(_, n)| self.filter.is_none_or(|kind| n.kind == kind))
-            .filter(|(_, n)| query.is_empty() || n.name.to_lowercase().contains(&query)
-                || n.at.as_ref().is_some_and(|at| at.file.to_lowercase().contains(&query)))
-            .map(|(i, _)| i).collect();
-    }
-
     fn source(&mut self) {
         if let Some(root) = &self.root
             && let Some(i) = self.selected
@@ -138,6 +144,7 @@ impl State {
         match event.key {
             Key::Command('o') => self.pick(tx),
             Key::Command('f') => tx.focus("search", true),
+            Key::Command('s') => self.export(tx),
             Key::Command('r') => self.refresh(),
             Key::Command('[') => self.back(),
             Key::Command('q') => tx.quit(),

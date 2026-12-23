@@ -1,5 +1,7 @@
 //! Native project browser, focused graph and type inspector.
-use crate::{State, graph::{Kind, Mode, Node}};
+mod inspector;
+mod map;
+use crate::{State, explore::{List, Tab}, graph::{Kind, Mode, Node}};
 use rune::{
     Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, row, text, text_input,
     tok::{self, Theme, type_},
@@ -21,7 +23,9 @@ struct Paint {
 
 impl Paint {
     fn tint(self, kind: Kind) -> Color {
-        tok::accent(match kind { Kind::Service => 0, Kind::Layer => 1, Kind::Effect => 4 }, self.dark)
+        tok::accent(match kind { Kind::Service => 0, Kind::Layer => 1, Kind::Effect | Kind::Stream => 4,
+            Kind::Error => 2, Kind::Endpoint | Kind::Handler | Kind::Group => 3,
+            Kind::Schema | Kind::Domain | Kind::Helper => 5, Kind::Component | Kind::Tool => 0, }, self.dark)
     }
 
     fn caption(self, value: impl Into<String>) -> El {
@@ -43,12 +47,18 @@ pub fn window(s: &State, cx: &mut Cx<State>) -> El {
     let mut toolbar = row().h(58.0).px(16.0).gap(10.0).center_y().fill(p.t.card)
         .child(text("Visual Effect").font(TextStyle::new(16.0, 650.0)).color(p.t.text))
         .child(p.button("open", "Open folder…", false, State::pick).help("Open project  ⌘O"));
+    if !s.projects.is_empty() && s.root.is_some() {
+        toolbar = toolbar.child(p.button("show-recent", "Recent", s.recent_open, |s, _| s.recent_open = !s.recent_open));
+    }
     if let Some(root) = &s.root {
         toolbar = toolbar.child(p.caption(root.display().to_string()).min_w(0.0).grow(1.0).truncate_middle())
             .child(p.caption(if s.loading { "Indexing…".into() } else {
                 format!("{} files  ·  {} symbols", s.graph.files, s.graph.nodes.len())
             }))
             .child(p.button("refresh", "Refresh", false, |s, _| s.refresh()));
+    }
+    if s.selected.is_some() {
+        toolbar = toolbar.child(p.button("export", "Save report…", false, State::export).help("Save Markdown with a Mermaid diagram  ⌘S"));
     }
     let mut window = col().w_full().h_full().fill(p.t.bg).child(toolbar);
     for notice in [&s.notice, &s.preference_error].into_iter().flatten() {
@@ -57,7 +67,8 @@ pub fn window(s: &State, cx: &mut Cx<State>) -> El {
     }
     let mut body = row().grow(1.0).min_h(0.0).gap(1.0).child(sidebar(s, p));
     if let Some(i) = s.selected {
-        body = body.child(canvas(s, i, p)).child(inspector(&s.graph.nodes[i], p));
+        let available = cx.layout_with("map-width", |r| r[2]).unwrap_or(680.0);
+        body = body.child(map::panel(s, i, p, available)).child(inspector::panel(s, i, p));
     } else {
         let title = if s.loading { "Reading TypeScript projects…" }
             else if s.root.is_none() { "Explore an Effect project" }
@@ -73,7 +84,7 @@ pub fn window(s: &State, cx: &mut Cx<State>) -> El {
 
 fn sidebar(s: &State, p: Paint) -> El {
     let mut bar = col().w(252.0).min_h(0.0).padding(12.0).gap(8.0).fill(p.t.card);
-    if !s.projects.is_empty() {
+    if !s.projects.is_empty() && (s.root.is_none() || s.recent_open) {
         let mut recent = col().key("recent").h((s.projects.len().min(3) * 32) as f32)
             .scroll(ScrollSpec { stick_bottom: false });
         for (i, root) in s.projects.iter().enumerate() {
@@ -89,142 +100,88 @@ fn sidebar(s: &State, p: Paint) -> El {
         }
         bar = bar.child(p.caption("Recent projects")).child(recent);
     }
-    let mut filters = row().gap(2.0);
-    for (name, kind) in [("All", None), ("Service", Some(Kind::Service)),
-                         ("Layer", Some(Kind::Layer)), ("Effect", Some(Kind::Effect))] {
-        filters = filters.child(p.button(&format!("filter-{name}"), name, s.filter == kind, move |s, _| {
-            s.filter = kind;
-            s.search();
-        }));
-    }
+    if s.root.is_none() { return bar; }
     bar = bar.child(row().h(36.0).px(9.0).radius(8.0).center_y().fill(p.t.bg)
         .border(1.0, p.t.card_border).child(text_input(&s.query, type_::BODY).key("search")
-            .label("Search symbols and files").placeholder("Search symbols or files", p.t.text_secondary)
+            .label("Find a symptom, route or symbol").placeholder("Symptom, route or symbol", p.t.text_secondary)
             .color(p.t.text).grow(1.0).min_w(0.0)
             .on_edit(|s: &mut State| &mut s.query)
             .on_input_change(|s: &mut State, _| s.search())))
-        .child(filters).child(p.caption(format!("{} results", s.results.len())));
-    bar.child(col().key("results").grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
+        .child(row().gap(3.0)
+            .child(p.button("all", "All", s.inv.list == List::All, |s, _| s.show_list(List::All)))
+            .child(p.button("checks", "Checks", s.inv.list == List::Checks, |s, _| s.show_list(List::Checks)))
+            .child(p.button("changes", "Changes", s.inv.list == List::Changes, |s, _| s.show_list(List::Changes))))
+        .child(row().gap(4.0)
+            .child(p.button("kinds", s.filter.map_or("All kinds ▾", Kind::label), s.inv.choosing, |s, _| s.inv.choosing = !s.inv.choosing))
+            .child(p.button("domains", "Domains", s.filter == Some(Kind::Domain), |s, _| s.set_kind(Some(Kind::Domain))))
+            .child(el().grow(1.0))
+            .child(p.button("clear", "×", false, |s, _| s.reset_search()).help("Clear search and result filters")));
+    if s.inv.choosing {
+        let mut choices = col().key("kind-list").min_h(0.0).grow(1.0).scroll(ScrollSpec { stick_bottom: false })
+            .child(p.button("any", "All kinds", s.filter.is_none(), |s, _| s.set_kind(None)));
+        for kind in Kind::ALL {
+            let count = s.graph.nodes.iter().filter(|n| n.kind == kind).count();
+            let label = format!("{}  ·  {count}", kind.label());
+            choices = choices.child(p.button(kind.label(), &label, s.filter == Some(kind), move |s, _| s.set_kind(Some(kind))));
+        }
+        return bar.child(choices);
+    }
+    if let Some(domain) = &s.inv.domain {
+        bar = bar.child(p.caption(format!("In {domain}")).truncate_middle());
+    }
+    if let Some(id) = &s.inv.impact && let Some(i) = s.graph.index(id) {
+        bar = bar.child(p.caption(format!("May depend on {}", s.graph.nodes[i].name)).truncate_middle());
+    }
+    if s.inv.list == List::Changes {
+        let changes = &s.inv.changes;
+        bar = bar.child(p.caption(format!("{} new · {} edited · {} removed",
+            changes.added.len(), changes.modified.len(), changes.removed.len())))
+            .child(p.button("new-baseline", "Compare from now", false, |s, _| s.reset_baseline()));
+        if !changes.removed.is_empty() {
+            bar = bar.child(p.caption(format!("Removed  {}", changes.removed.join(", "))).truncate()
+                .help(changes.removed.join("\n")));
+        }
+    }
+    bar = bar.child(p.caption(format!("{} results", s.results.len())));
+    if s.results.is_empty() {
+        let explanation = match s.inv.list {
+            List::Changes => "Edits appear here after a new snapshot arrives.",
+            List::Impact => "No matching upstream dependencies.",
+            List::Checks => "No matching wiring clues. Static checks cover only indexed declarations.",
+            List::All => "Try a route fragment, error tag, status or file name.",
+        };
+        return bar.child(p.caption(explanation).wrap());
+    }
+    let query = s.query.text.trim().to_lowercase();
+    let list_key = format!("results-{:?}-{:?}-{}-{}", s.inv.list, s.filter, query, s.inv.domain.as_deref().unwrap_or_default());
+    bar.child(col().key(list_key).grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
         .child(col().key("symbols").w_full().growth(GrowthSpec::default())
             .virtual_rows(s.results.len(), ROW,
                 |s: &State, i| Cow::Borrowed(&s.graph.nodes[s.results[i]].id),
                 move |s: &State, i| {
                     let index = s.results[i];
                     let node = &s.graph.nodes[index];
-                    let path = node.at.as_ref().map_or("External type", |at| at.file.as_str());
+                    let path = node.at.as_ref().map_or_else(|| node.detail.as_deref().unwrap_or("External type"), |at| at.file.as_str());
+                    let hint = if !query.is_empty() {
+                        node.steps.iter().find(|step| step.text.to_lowercase().contains(&query))
+                            .map(|step| format!("L{} · {}", step.at.line, step.text))
+                    } else { None };
+                    let subtitle = match s.inv.list {
+                        List::Checks => node.issues.first().cloned(),
+                        List::Changes => Some(format!("{} · {}", if s.inv.changes.added.contains(&index) { "New" } else { "Edited" }, path)),
+                        _ => hint,
+                    }.unwrap_or_else(|| path.to_owned());
                     row().h(ROW).px(7.0).center_y().gap(9.0).radius(7.0)
                         .role("button").label(node.name.clone()).focusable(true)
                         .fill(if s.selected == Some(index) { p.t.control_off } else { p.t.card })
-                        .hover_fill(p.t.control_track).on_press(move |s: &mut State| s.select(index))
+                        .help(format!("{} · {}\n{}", node.kind.label(), node.name, path))
+                        .hover_fill(p.t.control_track).on_press(move |s: &mut State| {
+                            s.select(index);
+                            s.inv.tab = Tab::Details;
+                        })
                         .child(el().size(7.0, 7.0).radius(3.5).fill(p.tint(node.kind)))
                         .child(col().min_w(0.0).grow(1.0).gap(3.0)
                             .child(text(&node.name).font(type_::TITLE).color(p.t.text).truncate())
-                            .child(p.caption(path).truncate_head()))
+                            .child(p.caption(subtitle).truncate_middle()))
                 })))
-}
-
-fn inspector(n: &Node, p: Paint) -> El {
-    let mut panel = col().key(format!("inspector-{}", n.id)).w(272.0).min_h(0.0)
-        .fill(p.t.card).scroll(ScrollSpec { stick_bottom: false }).padding(18.0).gap(12.0)
-        .child(text(n.kind.label()).color(p.tint(n.kind)).font(type_::TITLE))
-        .child(text(&n.name).font(TextStyle::new(19.0, 600.0)).color(p.t.text).wrap_anywhere());
-    if let Some(at) = &n.at {
-        panel = panel.child(p.caption(format!("{}:{}", at.file, at.line)).wrap_anywhere())
-            .child(p.button("source", "Open in editor", true, |s, _| s.source()));
-    } else {
-        panel = panel.child(p.caption("No local declaration available.").wrap());
-    }
-    let layer = n.kind == Kind::Layer;
-    for (label, value) in [
-        (if layer { "Provides" } else { "Success" }, &n.output),
-        (if layer { "Construction errors" } else { "Typed errors" }, &n.error),
-        ("Requires", &n.input),
-    ] {
-        if let Some(value) = value {
-            panel = panel.child(p.caption(label))
-                .child(text(value).font(type_::MONO_CAPTION).color(p.t.text).wrap_anywhere()
-                    .padding(10.0).fill(p.t.bg).radius(8.0));
-        }
-    }
-    if n.kind == Kind::Service {
-        panel = panel.child(p.caption("Dependencies combine the requirements of all known providers. Select a layer in Composition to inspect a specific recipe.").wrap());
-    }
-    panel
-}
-
-fn canvas(s: &State, index: usize, p: Paint) -> El {
-    let mut buttons = row().gap(4.0).center_y().px(10.0).h(52.0);
-    if !s.history.is_empty() { buttons = buttons.child(p.button("back", "Back", false, |s, _| s.back())); }
-    for (name, mode) in [("Dependencies", Mode::Dependencies), ("Composition", Mode::Composition)] {
-        buttons = buttons.child(p.button(name, name, s.mode == mode, move |s, _| {
-            s.mode = mode;
-            s.project();
-        }));
-    }
-    buttons = buttons.child(el().grow(1.0))
-        .child(p.button("zoom-out", "−", false, |s, _| s.zoom = (s.zoom - 0.1).max(0.5)))
-        .child(p.button("zoom-reset", &format!("{:.0}%", s.zoom * 100.0), false, |s, _| s.zoom = 1.0))
-        .child(p.button("zoom-in", "+", false, |s, _| s.zoom = (s.zoom + 0.1).min(1.8)));
-    let n = &s.graph.nodes[index];
-    let headings = match (s.mode, n.kind) {
-        (Mode::Dependencies, Kind::Service) => ("Required by", "Provider requirements"),
-        (Mode::Composition, Kind::Service) => ("Required by", "Provided by"),
-        (Mode::Composition, Kind::Layer) => ("Referenced by", "References"),
-        (_, Kind::Effect) => ("", "Requires"),
-        _ => ("Provides", "Requires"),
-    };
-    let count = s.neighbors.left.len().max(s.neighbors.right.len()).max(1);
-    let width = 2.0 * MARGIN + 3.0 * CARD + 2.0 * GAP;
-    let height = 106.0 + STEP * count.min(PAGE) as f32;
-    let center = (height + 28.0) / 2.0;
-    let mut drawing = el().size(width, height).absolute(0.0, 0.0).origin(0.0, 0.0).scale(s.zoom);
-    for (side, (list, label)) in [
-        (&s.neighbors.left, headings.0), (&s.neighbors.right, headings.1),
-    ].into_iter().enumerate() {
-        let x = MARGIN + (side * 2) as f32 * (CARD + GAP);
-        if !label.is_empty() {
-            drawing = drawing.child(p.caption(format!("{label}  ·  {}", list.len())).absolute(x, 20.0));
-        }
-        let start = s.pages[side] * PAGE;
-        let visible = &list[start..list.len().min(start + PAGE)];
-        if visible.is_empty() { continue; }
-        let span = (visible.len() - 1) as f32 * STEP;
-        let first = center - span / 2.0;
-        let spine = if side == 0 { x + CARD + GAP / 2.0 } else { x - GAP / 2.0 };
-        let edge = p.t.text_secondary;
-        let line = |x, y, w, h| el().absolute(x, y).size(w, h).fill(edge);
-        drawing = drawing.child(line(spine, first, 1.0, span + 1.0))
-            .child(line(if side == 0 { spine } else { spine - GAP / 2.0 }, center, GAP / 2.0, 1.0));
-        for (j, &target) in visible.iter().enumerate() {
-            let y = first + j as f32 * STEP;
-            drawing = drawing.child(line(if side == 0 { x + CARD } else { spine }, y, GAP / 2.0, 1.0))
-                .child(card(&s.graph.nodes[target], p, side, target).absolute(x, y - 31.0));
-        }
-        if list.len() > PAGE {
-            let pages = list.len().div_ceil(PAGE);
-            let label = format!("Page {} of {}  ›", s.pages[side] + 1, pages);
-            drawing = drawing.child(p.button(&format!("page-{side}"), &label, false, move |s, _| {
-                s.pages[side] = (s.pages[side] + 1) % pages;
-            }).absolute(x, height - 34.0));
-        }
-    }
-    drawing = drawing.child(card(n, p, 2, index).absolute(MARGIN + CARD + GAP, center - 31.0));
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(buttons)
-        .child(col().key(format!("canvas-{}-{}", n.id, s.mode == Mode::Composition))
-            .grow(1.0).min_h(0.0).min_w(0.0).clip_soft(0.0).scroll_xy()
-            .child(el().size(width * s.zoom, height * s.zoom).child(drawing)))
-}
-
-fn card(n: &Node, p: Paint, side: usize, index: usize) -> El {
-    let focus = side == 2;
-    let tint = p.tint(n.kind);
-    let card = col().key(format!("node-{side}-{}", n.id)).size(CARD, 62.0).radius(10.0)
-        .fill(p.t.card).border(if focus { 2.0 } else { 1.0 }, if focus { tint } else { p.t.card_border })
-        .px(12.0).justify_center().gap(5.0).help(n.name.clone())
-        .child(text(n.kind.label()).font(type_::LABEL).color(tint))
-        .child(text(&n.name).font(type_::TITLE).color(p.t.text).truncate_middle());
-    if focus { card } else {
-        card.role("button").label(n.name.clone()).focusable(true).hover_fill(p.t.control_track)
-            .on_press(move |s: &mut State| s.select(index))
-    }
 }

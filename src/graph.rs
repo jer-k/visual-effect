@@ -1,30 +1,62 @@
-//! Compiler facts and the two projections used by the canvas.
+//! Compiler facts and the projections used by the explorer.
 use serde::Deserialize;
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    Service,
-    Layer,
-    Effect,
+    Service, Layer, Effect, Stream, Error, Schema, Endpoint, Handler, Component, Group, Tool, Domain, Helper,
 }
 
 impl Kind {
+    pub const ALL: [Self; 13] = [
+        Self::Service, Self::Layer, Self::Effect, Self::Stream, Self::Error,
+        Self::Schema, Self::Endpoint, Self::Handler, Self::Component, Self::Group, Self::Tool, Self::Domain, Self::Helper,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::Service => "Service",
-            Self::Layer => "Layer",
-            Self::Effect => "Effect",
+            Self::Service => "Service", Self::Layer => "Layer", Self::Effect => "Effect",
+            Self::Stream => "Stream", Self::Error => "Error", Self::Schema => "Schema",
+            Self::Endpoint => "Endpoint", Self::Handler => "Handler",
+            Self::Component => "Component", Self::Group => "API group", Self::Tool => "MCP tool", Self::Domain => "Domain", Self::Helper => "Helper",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Service => "A capability requested by other code. Follow a provider to see how it is built.",
+            Self::Layer => "Constructs services. Its input shows what the caller still needs to supply.",
+            Self::Effect => "A computation or a function returning one. Its error type lists failures that can escape.",
+            Self::Stream => "A sequence of values. Its environment is needed while the stream runs.",
+            Self::Error => "Follow incoming links to see where this failure can escape or is mentioned.",
+            Self::Schema => "Describes a data shape. Incoming links show where it is referenced.",
+            Self::Endpoint => "An HTTP contract. Follow its handler toward the implementation.",
+            Self::Handler => "An endpoint callback. The registration layer may supply services shared with other handlers.",
+            Self::Component => "An Effect UI component. Follow its queries, child components and other references.",
+            Self::Helper => "A local function referenced by indexed code. Inspect branches and returned values here.",
+            Self::Tool => "An area-based MCP tool. Its operation is matched by group and endpoint name.",
+            Self::Domain => "Groups local symbols by feature directory or module. Links count references crossing this boundary.",
+            Self::Group => "A named collection of HTTP endpoints.",
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Location {
     pub file: String,
     pub line: usize,
     pub column: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Step {
+    pub label: String,
+    pub text: String,
+    pub at: Location,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,33 +68,112 @@ pub struct Node {
     pub output: Option<String>,
     pub error: Option<String>,
     pub input: Option<String>,
+    pub detail: Option<String>,
+    revision: Option<String>,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub issues: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Relation {
-    Requires,
-    Provides,
-    References,
+impl Node {
+    pub fn matches(&self, query: &str) -> Option<u8> {
+        if query.is_empty() { return Some(0); }
+        let name = self.name.to_lowercase();
+        if name == query { return Some(0); }
+        if name.contains(query) { return Some(1); }
+        let contains = |v: &str| v.to_lowercase().contains(query);
+        if self.detail.as_deref().is_some_and(contains) { return Some(2); }
+        if self.steps.iter().any(|s| contains(&s.text) || contains(&s.label)) { return Some(3); }
+        if self.at.as_ref().is_some_and(|at| contains(&at.file)) || contains(&self.domain) {
+            return Some(4);
+        }
+        [self.error.as_deref(), self.input.as_deref(), self.output.as_deref()]
+            .into_iter().flatten().any(contains).then_some(5)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct Edge {
     from: String,
     to: String,
-    kind: Relation,
+    kind: String,
+    at: Option<Location>,
 }
 
-#[derive(Default, Debug, Deserialize)]
-pub struct Graph {
-    pub files: usize,
-    pub nodes: Vec<Node>,
+#[derive(Debug, Deserialize)]
+struct Snapshot {
+    files: usize,
+    nodes: Vec<Node>,
     edges: Vec<Edge>,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+/// All links point from a consumer toward its possible dependencies.
+/// "provides" is inverted at ingestion so traces can continue into a layer.
+#[derive(Debug)]
+pub struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub label: String,
+    pub at: Option<Location>,
+}
+
+impl Link {
+    pub fn evidence(&self) -> &'static str {
+        match self.label.as_str() {
+            "requires" | "provided by" | "fails with" => "Type",
+            "possible client" | "handled by" | "possible tool" | "catches tag" => "Inferred",
+            s if s.ends_with(" link") || s.ends_with(" links") => "Grouped",
+            _ => "Source",
+        }
+    }
+}
+
+#[derive(Default, Debug, Deserialize)]
+#[serde(from = "Snapshot")]
+pub struct Graph {
+    pub files: usize,
+    pub nodes: Vec<Node>,
+    pub links: Vec<Link>,
+    pub outgoing: Vec<Vec<usize>>,
+    pub incoming: Vec<Vec<usize>>,
+    ids: HashMap<String, usize>,
+}
+
+impl From<Snapshot> for Graph {
+    fn from(snapshot: Snapshot) -> Self {
+        let count = snapshot.nodes.len();
+        let mut graph = Self {
+            files: snapshot.files,
+            ids: snapshot.nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect(),
+            nodes: snapshot.nodes,
+            incoming: vec![vec![]; count],
+            outgoing: vec![vec![]; count],
+            links: Vec::with_capacity(snapshot.edges.len()),
+        };
+        for edge in snapshot.edges {
+            let (Some(mut from), Some(mut to)) = (graph.index(&edge.from), graph.index(&edge.to)) else {
+                continue;
+            };
+            let label = if edge.kind == "provides" {
+                std::mem::swap(&mut from, &mut to);
+                "provided by".to_owned()
+            } else { edge.kind };
+            let index = graph.links.len();
+            graph.outgoing[from].push(index);
+            graph.incoming[to].push(index);
+            graph.links.push(Link { from, to, label, at: edge.at });
+        }
+        graph
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     #[default]
+    Links,
     Dependencies,
     Composition,
 }
@@ -73,56 +184,175 @@ pub struct Neighbors {
     pub right: Vec<usize>,
 }
 
+pub struct Previous {
+    name: String,
+    hash: u64,
+    links: BTreeSet<String>,
+}
+
+pub type Baseline = HashMap<String, Previous>;
+
+#[derive(Default)]
+pub struct Changes {
+    pub modified: HashSet<usize>,
+    pub added: HashSet<usize>,
+    pub removed: Vec<String>,
+    pub wiring: HashMap<usize, Vec<String>>,
+}
+
 impl Graph {
-    pub fn index(&self, id: &str) -> Option<usize> {
-        self.nodes.iter().position(|n| n.id == id)
-    }
+    pub fn index(&self, id: &str) -> Option<usize> { self.ids.get(id).copied() }
 
     pub fn initial(&self) -> Option<usize> {
-        self.nodes.iter().position(|n| n.kind == Kind::Service && n.at.is_some())
+        self.nodes.iter().position(|n| n.kind == Kind::Endpoint)
+            .or_else(|| self.nodes.iter().position(|n| n.kind == Kind::Service && n.at.is_some()))
             .or_else(|| self.nodes.iter().position(|n| n.kind == Kind::Layer))
             .or_else(|| (!self.nodes.is_empty()).then_some(0))
     }
 
-    /// At a service, show the union of possible implementation requirements.
-    /// At a recipe, keep its inputs separate from its output services.
+    #[cfg(test)]
     pub fn neighbors(&self, index: usize, mode: Mode) -> Neighbors {
-        let ids: HashMap<_, _> = self.nodes.iter().enumerate()
-            .map(|(i, node)| (node.id.as_str(), i)).collect();
-        let selected = &self.nodes[index];
+        self.project(index, mode, None)
+    }
+
+    pub fn project(&self, index: usize, mode: Mode, scope: Option<&HashSet<usize>>) -> Neighbors {
         let mut left = BTreeSet::new();
         let mut right = BTreeSet::new();
-        let mut providers = BTreeSet::new();
-        for edge in &self.edges {
-            if edge.kind == Relation::Provides && edge.to == selected.id {
-                providers.insert(edge.from.as_str());
+        let kind = self.nodes[index].kind;
+        let all = mode == Mode::Links || !matches!(kind, Kind::Service | Kind::Layer | Kind::Effect | Kind::Stream);
+        let right_label = if kind == Kind::Layer && mode == Mode::Composition {
+            "references"
+        } else {
+            "requires"
+        };
+        for &j in &self.incoming[index] {
+            let link = &self.links[j];
+            if !link.allowed(scope) { continue; }
+            if all || match (kind, mode) {
+                (Kind::Service, _) => link.label == "requires",
+                (Kind::Layer, Mode::Composition) => link.label == "references",
+                (Kind::Layer, _) => link.label == "provided by",
+                _ => false,
+            } {
+                left.insert(link.from);
             }
         }
-        for edge in &self.edges {
-            let (Some(&from), Some(&to)) = (ids.get(edge.from.as_str()), ids.get(edge.to.as_str())) else {
-                continue;
-            };
-            match (mode, selected.kind, edge.kind) {
-                (Mode::Dependencies, Kind::Service, Relation::Requires) => {
-                    if to == index { left.insert(from); }
-                    if providers.contains(edge.from.as_str()) && to != index { right.insert(to); }
+        for &j in &self.outgoing[index] {
+            let link = &self.links[j];
+            if !link.allowed(scope) { continue; }
+            if all {
+                right.insert(link.to);
+            } else if kind == Kind::Service && link.label == "provided by" {
+                if mode == Mode::Composition {
+                    right.insert(link.to);
+                } else {
+                    for &k in &self.outgoing[link.to] {
+                        let input = &self.links[k];
+                        if input.label == "requires" && input.to != index { right.insert(input.to); }
+                    }
                 }
-                (Mode::Dependencies, _, Relation::Provides) if from == index => { left.insert(to); }
-                (Mode::Dependencies, _, Relation::Requires) if from == index => { right.insert(to); }
-                (Mode::Composition, Kind::Service, Relation::Provides) if to == index => { right.insert(from); }
-                (Mode::Composition, Kind::Service, Relation::Requires) if to == index => { left.insert(from); }
-                (Mode::Composition, Kind::Layer, Relation::References) => {
-                    if to == index { left.insert(from); }
-                    if from == index { right.insert(to); }
-                }
-                (Mode::Composition, Kind::Effect, Relation::Requires) if from == index => { right.insert(to); }
-                _ => {}
+            } else if link.label == right_label {
+                right.insert(link.to);
             }
         }
         Neighbors { left: left.into_iter().collect(), right: right.into_iter().collect() }
     }
+
+    pub fn layer_scope(&self, start: usize) -> HashSet<usize> {
+        let mut layers = HashSet::from([start]);
+        let mut queue = vec![start];
+        while let Some(i) = queue.pop() {
+            for &j in &self.outgoing[i] {
+                let link = &self.links[j];
+                if link.label == "references" && layers.insert(link.to) { queue.push(link.to); }
+            }
+        }
+        layers
+    }
+
+    // Breadth-first traversal retains the exact evidence edge for each hop.
+    pub fn walk(&self, start: usize, reverse: bool, scope: Option<&HashSet<usize>>) -> Walk {
+        let mut walk = Walk { via: vec![None; self.nodes.len()], order: Vec::new() };
+        let mut queue = VecDeque::from([start]);
+        while let Some(i) = queue.pop_front() {
+            for &j in if reverse { &self.incoming[i] } else { &self.outgoing[i] } {
+                let link = &self.links[j];
+                if !link.allowed(scope) { continue; }
+                let next = if reverse { link.from } else { link.to };
+                if next == start || walk.via[next].is_some() { continue; }
+                walk.via[next] = Some(j);
+                walk.order.push(next);
+                queue.push_back(next);
+            }
+        }
+        walk
+    }
+
+    pub fn path(&self, start: usize, end: usize, scope: Option<&HashSet<usize>>) -> Option<Vec<usize>> {
+        let walk = self.walk(start, false, scope);
+        let mut cursor = end;
+        let mut result = vec![];
+        while cursor != start {
+            let j = walk.via[cursor]?;
+            result.push(j);
+            cursor = self.links[j].from;
+        }
+        result.reverse();
+        Some(result)
+    }
+
+    pub fn baseline(&self) -> Baseline {
+        self.nodes.iter().enumerate().filter(|(_, n)| n.kind != Kind::Domain).map(|(i, node)| {
+            let mut hash = DefaultHasher::new();
+            (&node.revision, &node.output, &node.input, &node.error, &node.detail).hash(&mut hash);
+            let mut links: Vec<_> = self.outgoing[i].iter().map(|&j| {
+                let link = &self.links[j];
+                (&link.label, &self.nodes[link.to].id)
+            }).collect();
+            links.sort_unstable();
+            links.hash(&mut hash);
+            for step in &node.steps { step.text.hash(&mut hash); }
+            let labels = self.outgoing[i].iter().map(|&j| {
+                let link = &self.links[j];
+                let target = &self.nodes[link.to];
+                format!("{} · {} ({})", link.label, target.name, target.domain)
+            }).collect();
+            (node.id.clone(), Previous { name: node.name.clone(), hash: hash.finish(), links: labels })
+        }).collect()
+    }
+
+    pub fn changes(&self, before: &Baseline) -> Changes {
+        let mut delta = Changes::default();
+        for (id, current) in self.baseline() {
+            let i = self.ids[&id];
+            match before.get(&id) {
+                None => { delta.added.insert(i); }
+                Some(old) if old.hash != current.hash => {
+                    delta.modified.insert(i);
+                    let removed = old.links.difference(&current.links).map(|v| format!("− {v}"));
+                    let added = current.links.difference(&old.links).map(|v| format!("+ {v}"));
+                    delta.wiring.insert(i, removed.chain(added).collect());
+                }
+                _ => {}
+            }
+        }
+        delta.removed = before.iter().filter(|(id, _)| !self.ids.contains_key(*id))
+            .map(|(_, previous)| previous.name.clone()).collect();
+        delta.removed.sort();
+        delta
+    }
 }
 
+impl Link {
+    pub fn allowed(&self, scope: Option<&HashSet<usize>>) -> bool {
+        self.label != "provided by" || scope.is_none_or(|layers| layers.contains(&self.to))
+    }
+}
+
+pub struct Walk {
+    via: Vec<Option<usize>>,
+    pub order: Vec<usize>,
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +383,67 @@ mod tests {
         assert_eq!(graph.neighbors(1, Mode::Composition).left, [4]);
         assert_eq!(graph.neighbors(4, Mode::Composition).right, [1]);
         assert!(graph.neighbors(4, Mode::Dependencies).right.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod investigation_tests {
+    use super::*;
+
+    fn fixture() -> Graph {
+        serde_json::from_value(serde_json::json!({
+            "files": 3,
+            "nodes": [
+                { "id": "client", "name": "show", "kind": "effect",
+                  "steps": [{ "label": "Literal", "text": "Weather unavailable",
+                    "at": { "file": "card.ts", "line": 12, "column": 4 } }] },
+                { "id": "route", "name": "GET /weather", "kind": "endpoint" },
+                { "id": "service", "name": "Weather", "kind": "service" },
+                { "id": "live", "name": "Live", "kind": "layer" },
+                { "id": "demo", "name": "Demo", "kind": "layer" },
+                { "id": "dep", "name": "Client", "kind": "service" },
+                { "id": "entry", "name": "Main", "kind": "layer" }
+            ],
+            "edges": [
+                { "from": "client", "to": "route", "kind": "possible client" },
+                { "from": "route", "to": "service", "kind": "uses" },
+                { "from": "live", "to": "service", "kind": "provides" },
+                { "from": "demo", "to": "service", "kind": "provides" },
+                { "from": "live", "to": "dep", "kind": "requires" },
+                { "from": "dep", "to": "service", "kind": "uses" },
+                { "from": "entry", "to": "demo", "kind": "references" }
+            ]
+        })).unwrap()
+    }
+
+    #[test]
+    fn traces_respect_provider_scope_and_terminate_on_cycles() {
+        let graph = fixture();
+        assert_eq!(graph.path(0, 5, None), Some(vec![0, 1, 2, 4]));
+        assert_eq!(graph.path(0, 0, None), Some(vec![]));
+        assert_eq!(graph.path(5, 0, None), None);
+        let scope = graph.layer_scope(6);
+        assert_eq!(scope, HashSet::from([4, 6]));
+        assert!(graph.path(0, 5, Some(&scope)).is_none());
+        assert_eq!(graph.project(2, Mode::Composition, Some(&scope)).right, [4]);
+        assert!(graph.walk(5, true, None).order.contains(&0));
+        assert!(!graph.walk(5, true, Some(&scope)).order.contains(&0));
+        assert_eq!(graph.nodes[0].matches("unavailable"), Some(3));
+    }
+
+    #[test]
+    fn changes_ignore_position_shifts_but_include_types_and_rewiring() {
+        let mut graph = fixture();
+        let before = graph.baseline();
+        graph.nodes[0].steps[0].at.line += 1;
+        graph.nodes[1].error = Some("NotFound".into());
+        graph.outgoing[2].pop();
+        let delta = graph.changes(&before);
+        assert_eq!(delta.modified, HashSet::from([1, 2]));
+        assert_eq!(delta.wiring[&2].len(), 1);
+        assert!(delta.wiring[&2][0].contains("Demo"));
+        assert!(delta.added.is_empty());
+        assert!(delta.removed.is_empty());
+        assert_eq!(Graph::default().changes(&before).removed.len(), 7);
     }
 }
