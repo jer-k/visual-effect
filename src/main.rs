@@ -1,0 +1,169 @@
+//! Visual Effect, a local explorer for Effect v4 TypeScript projects.
+#![forbid(unsafe_code)]
+
+mod graph;
+mod view;
+mod worker;
+
+use graph::{Graph, Kind, Mode, Neighbors};
+use rune::{App, AppSpec, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
+use std::{path::PathBuf, sync::mpsc::Sender};
+use worker::Request;
+
+struct State {
+    worker: Option<Sender<Request>>,
+    projects: Vec<PathBuf>,
+    root: Option<PathBuf>,
+    generation: u64,
+    loading: bool,
+    notice: Option<String>,
+    preference_error: Option<String>,
+    graph: Graph,
+    selected: Option<usize>,
+    history: Vec<String>,
+    neighbors: Neighbors,
+    mode: Mode,
+    filter: Option<Kind>,
+    query: TextEdit,
+    results: Vec<usize>,
+    zoom: f32,
+    pages: [usize; 2],
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            worker: None, projects: vec![], root: None, generation: 0, loading: false,
+            notice: None, preference_error: None, graph: Graph::default(), selected: None,
+            history: vec![], neighbors: Neighbors::default(), mode: Mode::Dependencies,
+            filter: None, query: TextEdit::new(""), results: vec![], zoom: 1.0, pages: [0, 0],
+        }
+    }
+
+    fn pick(&mut self, tx: &mut Tx) {
+        tx.open_folder(FileDialogOptions {
+            title: "Open Effect project".into(), ..FileDialogOptions::default()
+        }, |state: &mut Self, result, _| match result {
+            Ok(Some(path)) => state.open(path),
+            Ok(None) => {}
+            Err(error) => state.notice = Some(error.to_string()),
+        });
+    }
+
+    fn request(&mut self, request: Request) {
+        if !self.worker.as_ref().is_some_and(|w| w.send(request).is_ok()) {
+            self.failed(self.generation, "Project worker is unavailable.".into());
+        }
+    }
+
+    fn open(&mut self, root: PathBuf) {
+        if self.root.as_ref() != Some(&root) {
+            self.query.clear();
+            self.filter = None;
+            self.selected = None;
+            self.history.clear();
+            self.zoom = 1.0;
+            self.replace(Graph::default());
+        }
+        self.generation += 1;
+        self.root = Some(root.clone());
+        self.notice = None;
+        self.loading = true;
+        self.request(Request::Open(root, self.generation));
+    }
+
+    fn failed(&mut self, generation: u64, message: String) {
+        if self.generation == generation {
+            self.loading = false;
+            self.notice = Some(message);
+        }
+    }
+
+    fn refresh(&mut self) {
+        if !self.loading && let Some(root) = self.root.clone() { self.open(root); }
+    }
+
+    fn replace(&mut self, graph: Graph) {
+        self.selected = self.selected.and_then(|i| graph.index(&self.graph.nodes[i].id))
+            .or_else(|| graph.initial());
+        self.graph = graph;
+        self.project();
+        self.search();
+    }
+
+    fn project(&mut self) {
+        self.pages = [0, 0];
+        self.neighbors = self.selected.map(|i| self.graph.neighbors(i, self.mode)).unwrap_or_default();
+    }
+
+    fn select(&mut self, index: usize) {
+        if let Some(i) = self.selected {
+            if index == i { return; }
+            if self.history.len() == 100 { self.history.remove(0); }
+            self.history.push(self.graph.nodes[i].id.clone());
+        }
+        self.selected = Some(index);
+        self.project();
+    }
+
+    fn back(&mut self) {
+        while let Some(id) = self.history.pop() {
+            if let Some(i) = self.graph.index(&id) {
+                self.selected = Some(i);
+                self.project();
+                break;
+            }
+        }
+    }
+
+    fn search(&mut self) {
+        let query = self.query.text.trim().to_lowercase();
+        self.results = self.graph.nodes.iter().enumerate()
+            .filter(|(_, n)| self.filter.is_none_or(|kind| n.kind == kind))
+            .filter(|(_, n)| query.is_empty() || n.name.to_lowercase().contains(&query)
+                || n.at.as_ref().is_some_and(|at| at.file.to_lowercase().contains(&query)))
+            .map(|(i, _)| i).collect();
+    }
+
+    fn source(&mut self) {
+        if let Some(root) = &self.root
+            && let Some(i) = self.selected
+            && let Some(at) = &self.graph.nodes[i].at
+        {
+            self.request(Request::Source(root.join(&at.file), at.line, at.column));
+        }
+    }
+
+    fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        match event.key {
+            Key::Command('o') => self.pick(tx),
+            Key::Command('f') => tx.focus("search", true),
+            Key::Command('r') => self.refresh(),
+            Key::Command('[') => self.back(),
+            Key::Command('q') => tx.quit(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn main() {
+    rune::set_app_id("local.visual-effect");
+    let app = App::new(AppSpec {
+        on_key: Some(State::key),
+        min_size: Some((1040.0, 580.0)),
+        ..AppSpec::new("Visual Effect", (1440.0, 900.0), State::new, view::window)
+    }).tab_visits_controls(true);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let root = args.next_if(|arg| !arg.to_string_lossy().starts_with('-'))
+        .and_then(|path| std::path::absolute(path).ok());
+    let worker = worker::connect(app.handle());
+    app.args(args.map(|arg| arg.to_string_lossy().into_owned()))
+        .init(move || {
+            let mut state = State::new();
+            state.worker = Some(worker);
+            if let Some(path) = root { state.open(path); }
+            state
+        })
+        .run();
+}

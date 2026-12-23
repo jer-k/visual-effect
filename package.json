@@ -1,0 +1,12 @@
+{
+  "name": "visual-effect",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "inspect": "node analyzer/main.mjs",
+    "test": "node --test analyzer/test/*.test.mjs"
+  },
+  "dependencies": { "typescript": "7.0.2" },
+  "devDependencies": { "effect": "4.2.0" }
+}
