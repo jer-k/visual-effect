@@ -278,17 +278,8 @@ pub(super) fn panel(s: &State, index: usize, p: Paint, available: [f32; 2]) -> E
             } else {
                 ""
             };
-            drawing = drawing.child(
-                card(
-                    &s.graph.nodes[target],
-                    p,
-                    side,
-                    target,
-                    card_width,
-                    relation,
-                )
-                .absolute(x, card_y(y)),
-            );
+            drawing = drawing
+                .child(card(s, p, side, target, card_width, relation).absolute(x, card_y(y)));
         }
         drawing = drawing.child(
             canvas(curves.view_box(gap, height))
@@ -297,7 +288,7 @@ pub(super) fn panel(s: &State, index: usize, p: Paint, available: [f32; 2]) -> E
         );
     }
     let focus_x = pad + card_width + gap;
-    drawing = drawing.child(card(n, p, 2, index, card_width, "").absolute(focus_x, card_y(center)));
+    drawing = drawing.child(card(s, p, 2, index, card_width, "").absolute(focus_x, card_y(center)));
     if s.neighbors.left.is_empty() && s.neighbors.right.is_empty() {
         drawing = drawing.child(
             p.caption("No connections in this view")
@@ -320,15 +311,35 @@ pub(super) fn panel(s: &State, index: usize, p: Paint, available: [f32; 2]) -> E
     )
 }
 
-fn card(n: &Node, p: Paint, side: usize, index: usize, width: f32, relation: &str) -> El {
-    let focus = side == 2;
-    let tint = p.tint(n.kind);
+fn card(s: &State, p: Paint, side: usize, index: usize, width: f32, relation: &str) -> El {
+    let n = &s.graph.nodes[index];
+    let hit = s
+        .live
+        .overlay
+        .then(|| {
+            s.live
+                .visible()
+                .iter()
+                .rev()
+                .find(|span| span.resolve(&s.graph) == Some(index))
+        })
+        .flatten();
+    let focus = side == 2 || hit.is_some();
+    let tint = hit.map_or(p.tint(n.kind), |span| {
+        if span.status == "failed" {
+            p.tint(Kind::Error)
+        } else {
+            p.tint(Kind::Stream)
+        }
+    });
     let surface = if focus {
         p.t.card.mix(tint, if p.dark { 0.09 } else { 0.06 })
     } else {
         p.t.card
     };
-    let detail = if !relation.is_empty() {
+    let detail = if let Some(span) = hit {
+        span.label()
+    } else if !relation.is_empty() {
         relation.to_owned()
     } else if let Some(at) = &n.at {
         format!(
@@ -396,7 +407,7 @@ fn card(n: &Node, p: Paint, side: usize, index: usize, width: f32, relation: &st
                 .truncate_middle(),
         )
         .child(p.caption(detail).truncate_middle());
-    if focus {
+    if side == 2 {
         card
     } else {
         card.role("button")

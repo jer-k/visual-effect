@@ -1,5 +1,7 @@
 //! Native project browser, focused graph and type inspector.
+mod insights;
 mod inspector;
+use crate::workspace::View;
 mod map;
 mod style;
 use crate::{
@@ -111,7 +113,7 @@ pub fn window(s: &State, cx: &mut Cx<State>) -> El {
             .unwrap_or([730., 740.]);
         body = body
             .child(sidebar(s, p))
-            .child(map::panel(s, i, p, area))
+            .child(insights::panel(s, i, p, area))
             .child(inspector::panel(s, s.inv.inspect.unwrap_or(i), p));
     } else {
         let title = if s.loading {
@@ -229,82 +231,99 @@ fn sidebar(s: &State, p: Paint) -> El {
     if !s.projects.is_empty() && s.recent_open {
         bar = bar.child(recent(s, p));
     }
-    bar = bar
-        .child(
+    bar = bar.child(
+        row()
+            .h(36.0)
+            .px(9.0)
+            .radius(8.0)
+            .center_y()
+            .fill(p.t.bg)
+            .border(1.0, p.t.card_border)
+            .gap(6.)
+            .child(style::glyph(style::SEARCH, 16., p.t.text_secondary))
+            .child(
+                text_input(&s.query, type_::BODY)
+                    .key("search")
+                    .single_line()
+                    .label("Find a symptom, route or symbol")
+                    .placeholder("Symptom, route or symbol", p.t.text_secondary)
+                    .color(p.t.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_edit(|s: &mut State| &mut s.query)
+                    .on_input_change(|s: &mut State, _| s.search())
+                    .on_submit(|s: &mut State, _| {
+                        if let Some(&i) = s.results.first() {
+                            s.select(i);
+                            s.inv.tab = Tab::Details;
+                        }
+                    }),
+            ),
+    );
+    if matches!(s.desk.view, View::Features | View::Flow | View::Errors) {
+        bar = bar.child(
             row()
-                .h(36.0)
-                .px(9.0)
-                .radius(8.0)
                 .center_y()
-                .fill(p.t.bg)
-                .border(1.0, p.t.card_border)
-                .gap(6.)
-                .child(style::glyph(style::SEARCH, 16., p.t.text_secondary))
-                .child(
-                    text_input(&s.query, type_::BODY)
-                        .key("search")
-                        .single_line()
-                        .label("Find a symptom, route or symbol")
-                        .placeholder("Symptom, route or symbol", p.t.text_secondary)
-                        .color(p.t.text)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .on_edit(|s: &mut State| &mut s.query)
-                        .on_input_change(|s: &mut State, _| s.search())
-                        .on_submit(|s: &mut State, _| {
-                            if let Some(&i) = s.results.first() {
-                                s.select(i);
-                                s.inv.tab = Tab::Details;
-                            }
-                        }),
-                ),
-        )
-        .child(
-            row()
-                .gap(2.0)
-                .padding(3.)
-                .radius(9.)
-                .fill(p.t.bg)
-                .child(
-                    p.button("all", "All", s.inv.list == List::All, |s, _| {
-                        s.show_list(List::All)
-                    })
-                    .grow(1.),
-                )
-                .child(
-                    p.button("checks", "Checks", s.inv.list == List::Checks, |s, _| {
-                        s.show_list(List::Checks)
-                    })
-                    .grow(1.),
-                )
-                .child(
-                    p.button("changes", "Changes", s.inv.list == List::Changes, |s, _| {
-                        s.show_list(List::Changes)
-                    })
-                    .grow(1.),
-                ),
-        )
-        .child(
-            row()
-                .gap(4.0)
-                .child(p.button(
-                    "kinds",
-                    s.filter.map_or("All kinds ▾", Kind::label),
-                    s.inv.choosing,
-                    |s, _| s.inv.choosing = !s.inv.choosing,
-                ))
-                .child(p.button(
-                    "domains",
-                    "Domains",
-                    s.filter == Some(Kind::Domain),
-                    |s, _| s.set_kind(Some(Kind::Domain)),
-                ))
-                .child(el().grow(1.0))
-                .child(
-                    p.button("clear", "×", false, |s, _| s.reset_search())
-                        .help("Clear search and result filters"),
-                ),
+                .child(p.caption(match s.desk.view {
+                    View::Flow => "Write endpoints",
+                    View::Errors => "Error types",
+                    _ => "Feature domains",
+                }))
+                .child(el().grow(1.))
+                .child(p.button("clear", "Clear", false, |s, _| {
+                    s.query.clear();
+                    s.search()
+                })),
         );
+    } else {
+        bar = bar
+            .child(
+                row()
+                    .gap(2.0)
+                    .padding(3.)
+                    .radius(9.)
+                    .fill(p.t.bg)
+                    .child(
+                        p.button("all", "All", s.inv.list == List::All, |s, _| {
+                            s.show_list(List::All)
+                        })
+                        .grow(1.),
+                    )
+                    .child(
+                        p.button("checks", "Checks", s.inv.list == List::Checks, |s, _| {
+                            s.show_list(List::Checks)
+                        })
+                        .grow(1.),
+                    )
+                    .child(
+                        p.button("changes", "Changes", s.inv.list == List::Changes, |s, _| {
+                            s.show_list(List::Changes)
+                        })
+                        .grow(1.),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(4.0)
+                    .child(p.button(
+                        "kinds",
+                        s.filter.map_or("All kinds ▾", Kind::label),
+                        s.inv.choosing,
+                        |s, _| s.inv.choosing = !s.inv.choosing,
+                    ))
+                    .child(p.button(
+                        "domains",
+                        "Domains",
+                        s.filter == Some(Kind::Domain),
+                        |s, _| s.set_kind(Some(Kind::Domain)),
+                    ))
+                    .child(el().grow(1.0))
+                    .child(
+                        p.button("clear", "×", false, |s, _| s.reset_search())
+                            .help("Clear search and result filters"),
+                    ),
+            );
+    }
     if s.inv.choosing {
         let mut choices = col()
             .key("kind-list")

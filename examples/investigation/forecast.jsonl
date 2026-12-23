@@ -1,0 +1,22 @@
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"8475331d89c39a7e","name":"showForecast","start":1798054529525000,"status":"running"}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"a7a98354fcff2ba5","parent":"8475331d89c39a7e","name":"GET /api/forecast","start":1798054529525531,"status":"running"}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"500f3016c5bcccd2","parent":"a7a98354fcff2ba5","name":"forecast.current","start":1798054529525642,"status":"running"}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"e26310ef73e4b0a8","parent":"500f3016c5bcccd2","name":"make.current","start":1798054529525731,"status":"running"}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"0cb0c13a6349ce38","parent":"e26310ef73e4b0a8","name":"Station","start":1798054529526001,"status":"running"}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"0cb0c13a6349ce38","parent":"e26310ef73e4b0a8","name":"Station","start":1798054529526001,"status":"ok","duration":21.670833,"retries":0}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"e26310ef73e4b0a8","parent":"500f3016c5bcccd2","name":"make.current","start":1798054529525731,"status":"ok","duration":22.330917,"retries":0}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"500f3016c5bcccd2","parent":"a7a98354fcff2ba5","name":"forecast.current","start":1798054529525642,"status":"ok","duration":22.519208,"retries":0}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"a7a98354fcff2ba5","parent":"8475331d89c39a7e","name":"GET /api/forecast","start":1798054529525531,"status":"ok","duration":22.755375,"retries":0}
+{"trace":"c2900f4f5ac027a438497d4032de86a0","id":"8475331d89c39a7e","name":"showForecast","start":1798054529525000,"status":"ok","duration":23.559,"retries":0}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"ee90364922e9b122","name":"showForecast","start":1798054529548834,"status":"running"}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"168cedb543994aef","parent":"ee90364922e9b122","name":"GET /api/forecast","start":1798054529549034,"status":"running"}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"4f15d4341b62d42f","parent":"168cedb543994aef","name":"forecast.current","start":1798054529549142,"status":"running"}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"7d3c2c52c315d74a","parent":"4f15d4341b62d42f","name":"make.current","start":1798054529549235,"status":"running"}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"6f984ba31e541d65","parent":"7d3c2c52c315d74a","name":"Station","start":1798054529549456,"status":"running"}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"6f984ba31e541d65","parent":"7d3c2c52c315d74a","name":"Station","start":1798054529549456,"status":"failed","duration":21.528541,"retries":0}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"7d7a1c19bc6f2bbe","parent":"7d3c2c52c315d74a","name":"Station","start":1798054529571589,"status":"running"}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"7d7a1c19bc6f2bbe","parent":"7d3c2c52c315d74a","name":"Station","start":1798054529571589,"status":"failed","duration":21.366125,"retries":0}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"7d3c2c52c315d74a","parent":"4f15d4341b62d42f","name":"make.current","start":1798054529549235,"status":"ok","duration":44.226,"retries":1}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"4f15d4341b62d42f","parent":"168cedb543994aef","name":"forecast.current","start":1798054529549142,"status":"ok","duration":44.442084,"retries":0}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"168cedb543994aef","parent":"ee90364922e9b122","name":"GET /api/forecast","start":1798054529549034,"status":"ok","duration":44.718458,"retries":0}
+{"trace":"ecd351060cbbe9069735a0ee5d4c6b8d","id":"ee90364922e9b122","name":"showForecast","start":1798054529548834,"status":"ok","duration":45.050708,"retries":0}

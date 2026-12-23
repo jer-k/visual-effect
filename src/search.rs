@@ -8,6 +8,7 @@ pub struct SearchEntry {
     detail: String,
     steps: String,
     types: String,
+    evidence: String,
 }
 
 impl From<&Node> for SearchEntry {
@@ -20,6 +21,7 @@ impl From<&Node> for SearchEntry {
             steps.push('\n');
         }
         Self {
+            evidence: String::new(),
             name: node.name.to_lowercase(),
             location: format!(
                 "{}\n{}\n{}",
@@ -45,6 +47,19 @@ impl From<&Node> for SearchEntry {
 }
 
 impl SearchEntry {
+    pub fn include_evidence(&mut self, sections: &[crate::workspace::Section]) {
+        for item in sections.iter().flat_map(|section| &section.items) {
+            self.evidence.push_str(&item.title.to_lowercase());
+            self.evidence.push('\n');
+            self.evidence.push_str(&item.note.to_lowercase());
+            self.evidence.push('\n');
+        }
+    }
+
+    pub fn evidence_matches(&self, query: &str) -> Option<u8> {
+        self.evidence.contains(query).then_some(30)
+    }
+
     fn rank(&self, term: &str) -> Option<u8> {
         if self.name == term {
             return Some(0);

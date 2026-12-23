@@ -12,6 +12,9 @@ use std::{
 };
 
 pub enum Request {
+    Follow(Option<PathBuf>, u64),
+    Compare(PathBuf, String, String, u64),
+    Replay(u64),
     Open(PathBuf, u64),
     Source(PathBuf, usize, usize),
     Save(PathBuf, String),
@@ -148,8 +151,43 @@ pub fn connect(handle: AppHandle<State>) -> Sender<Request> {
         let initial = projects.clone();
         handle.update(move |s, _| s.projects = initial);
         let mut running: Option<Child> = None;
+        let mut _follow = None;
         for request in rx {
             match request {
+                Request::Follow(path, token) => {
+                    _follow = path.map(|path| crate::runtime::follow(handle.clone(), path, token))
+                }
+                Request::Compare(root, base, tip, generation) => {
+                    let ui = handle.clone();
+                    thread::spawn(move || {
+                        let result = crate::workspace::compare(&root, &base, &tip);
+                        ui.update(move |s, _| {
+                            if s.generation == generation {
+                                s.compared(result)
+                            }
+                        });
+                    });
+                }
+                Request::Replay(token) => {
+                    let ui = handle.clone();
+                    thread::spawn(move || {
+                        loop {
+                            thread::sleep(std::time::Duration::from_millis(650));
+                            let (tx, rx) = mpsc::channel();
+                            ui.update(move |s, _| {
+                                if s.live.playing && token == s.live.replay {
+                                    s.step_span(s.live.cursor.unwrap_or(0) + 1);
+                                    if s.live.playing {
+                                        let _ = tx.send(());
+                                    }
+                                }
+                            });
+                            if rx.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
                 Request::Open(root, generation) => {
                     if let Some(mut child) = running.take() {
                         // Closing stdin lets Node dispose its watches and compiler process.

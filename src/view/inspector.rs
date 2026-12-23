@@ -102,10 +102,16 @@ fn details(s: &State, index: usize, mut panel: El, p: Paint) -> El {
     if let Some(loc) = n.at.clone() {
         panel = panel.child(p.button("source", "Open in editor", true, move |s, _| s.goto(&loc)));
     }
+    if s.desk.view != View::Graph {
+        panel = panel.child(p.button("inspect-graph", "Show in graph", false, |s, _| {
+            s.switch(View::Graph)
+        }));
+    }
     if n.kind == Kind::Domain || n.at.is_some() {
         let domain = n.domain.clone();
         panel = panel.child(
             p.button("browse-domain", "Browse this domain", false, move |s, _| {
+                s.switch(View::Graph);
                 s.reset_search();
                 s.inv.domain = Some(domain.clone());
                 s.search();
@@ -330,7 +336,10 @@ fn evidence(s: &State, i: usize, mut panel: El, p: Paint) -> El {
                     .role("button")
                     .label(sentence.clone())
                     .hover_fill(p.t.control_track)
-                    .on_press(move |s: &mut State| s.select(target))
+                    .on_press(move |s: &mut State| {
+                        s.switch(View::Graph);
+                        s.select(target)
+                    })
                     .child(
                         text(sentence)
                             .font(type_::TITLE)

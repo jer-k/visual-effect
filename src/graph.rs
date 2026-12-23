@@ -126,6 +126,9 @@ pub struct Node {
     pub domain: String,
     #[serde(default)]
     pub steps: Vec<Step>,
+    pub feature: Option<String>,
+    #[serde(default)]
+    pub clues: Vec<Step>,
     #[serde(default)]
     pub issues: Vec<String>,
 }
@@ -140,6 +143,12 @@ struct Edge {
 
 #[derive(Debug, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    features: crate::workspace::Sheets,
+    #[serde(default)]
+    flows: crate::workspace::Sheets,
+    #[serde(default)]
+    failures: crate::workspace::Sheets,
     files: usize,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
@@ -169,12 +178,16 @@ impl Link {
 #[derive(Default, Debug, Deserialize)]
 #[serde(from = "Snapshot")]
 pub struct Graph {
+    pub features: crate::workspace::Sheets,
+    pub flows: crate::workspace::Sheets,
+    pub failures: crate::workspace::Sheets,
     pub files: usize,
     pub nodes: Vec<Node>,
     pub links: Vec<Link>,
     pub outgoing: Vec<Vec<usize>>,
     pub incoming: Vec<Vec<usize>>,
     ids: HashMap<String, usize>,
+    span_ids: HashMap<String, Option<usize>>,
     pub search: Vec<crate::search::SearchEntry>,
     shared: HashSet<usize>,
 }
@@ -183,7 +196,11 @@ impl From<Snapshot> for Graph {
     fn from(snapshot: Snapshot) -> Self {
         let count = snapshot.nodes.len();
         let mut graph = Self {
+            span_ids: HashMap::new(),
             files: snapshot.files,
+            features: snapshot.features,
+            flows: snapshot.flows,
+            failures: snapshot.failures,
             ids: snapshot
                 .nodes
                 .iter()
@@ -201,6 +218,40 @@ impl From<Snapshot> for Graph {
             outgoing: vec![vec![]; count],
             links: Vec::with_capacity(snapshot.edges.len()),
         };
+        for (i, n) in graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.at.is_some())
+        {
+            for name in std::iter::once(&n.name).chain(
+                n.clues
+                    .iter()
+                    .filter(|c| c.label == "Span")
+                    .map(|c| &c.text),
+            ) {
+                graph
+                    .span_ids
+                    .entry(name.clone())
+                    .and_modify(|v| {
+                        if *v != Some(i) {
+                            *v = None
+                        }
+                    })
+                    .or_insert(Some(i));
+            }
+        }
+        for (i, n) in graph.nodes.iter().enumerate() {
+            let sections = match n.kind {
+                Kind::Domain => graph.features.get(&n.domain),
+                Kind::Error => graph.failures.get(&n.id),
+                Kind::Endpoint => graph.flows.get(&n.id),
+                _ => None,
+            };
+            if let Some(sections) = sections {
+                graph.search[i].include_evidence(sections);
+            }
+        }
         for edge in snapshot.edges {
             let (Some(mut from), Some(mut to)) = (graph.index(&edge.from), graph.index(&edge.to))
             else {
@@ -267,6 +318,11 @@ pub struct Changes {
 }
 
 impl Graph {
+    pub fn span_index(&self, name: &str) -> Option<usize> {
+        self.index(name)
+            .or_else(|| self.span_ids.get(name).copied().flatten())
+    }
+
     pub fn index(&self, id: &str) -> Option<usize> {
         self.ids.get(id).copied()
     }

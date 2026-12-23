@@ -1,3 +1,4 @@
+import { clues, insights } from "./insights.mjs"
 import { createHash } from "node:crypto"
 import { domains } from "./domains.mjs"
 import { findings } from "./findings.mjs"
@@ -30,6 +31,7 @@ function identify(checker, type, decl, aliases, nested) {
   if (!nested) {
     let key
     let group
+    let ui
     let tagged = false
     let tag
     const expressions = decl.heritageClauses ?? (decl.initializer ? [decl.initializer] : [])
@@ -40,7 +42,9 @@ function identify(checker, type, decl, aliases, nested) {
         const inner = ts.isCallExpression(node.expression) ? node.expression : node
         const path = callName(inner, aliases)
         if (path === "HttpApiGroup.make") group = literal(node.arguments[0])
-        if (path === "Context.Service" || path === "Query.Service") key ??= literal(node.arguments[0])
+        if (path === "Query.Service") ui = "Queries"
+        if (path === "Command.Service") ui = "Commands"
+        if (path === "Context.Service" || ui) key ??= literal(node.arguments[0])
         if (path === "Schema.TaggedError" || path === "Data.TaggedError") {
           tagged = true
           tag ??= literal(node.arguments[0])
@@ -49,7 +53,7 @@ function identify(checker, type, decl, aliases, nested) {
     }
     if (group) return { kind: "group", group }
     if (tagged) return { kind: "error", tag }
-    if (key || checker.getPropertyOfType(type, "~effect/Context/Service")) return { kind: "service", key }
+    if (key || checker.getPropertyOfType(type, "~effect/Context/Service")) return { kind: "service", key, ui }
     if (checker.getPropertyOfType(type, "~effect/ui/Component")) return { kind: "component" }
     if (checker.getPropertyOfType(type, "~effect/Schema/Schema")) return { kind: "schema" }
   }
@@ -93,7 +97,7 @@ function sourceEntries(root, projects, files, http) {
   return entries
 }
 
-export function analyze(root, projects) {
+export function analyze(root, projects, tests = []) {
   const nodes = new Map()
   const edges = new Map()
   const bySite = new Map()
@@ -109,10 +113,10 @@ export function analyze(root, projects) {
   }
   const http = httpIndex(root, nodes, link)
   const entries = sourceEntries(root, projects, files, http)
-  for (const { decl, id, name, kind, key, group, tag, site } of entries) {
+  for (const { decl, id, name, kind, key, group, tag, site, ui } of entries) {
     const at = location(root, decl.name)
     const revision = createHash("sha256").update(decl.getText(decl.getSourceFile())).digest("hex")
-    const node = { id, name, kind, at, revision, detail: key ?? group ?? tag, steps: [], issues: [] }
+    const node = { id, name, kind, at, revision, ui, detail: key ?? group ?? tag, steps: [], issues: [] }
     nodes.set(id, node)
     byDecl.set(decl, id)
     if (site) bySite.set(site, id)
@@ -196,14 +200,28 @@ export function analyze(root, projects) {
         }
         if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return false
         if (ts.isIdentifier(node) && !(ts.isVariableDeclaration(node.parent) && node === node.parent.name)) names.push(node)
+        clues(root, node, aliases, n)
         const action = step(node, aliases)
         if (action) record(...action)
         if (ts.isStringLiteral(node) && node.text.length >= 3 && node.text.length <= 120 &&
             !ts.isImportDeclaration(node.parent) && !node.text.startsWith("~effect/")) record("Literal", node)
         if (ts.isCallExpression(node)) {
-          if (callName(node, aliases) === "Effect.catchTag") {
-            const tag = literal(node.arguments[0])
-            if (tag) caught.push({ from, tag, at: location(root, node) })
+          const operation = callName(node, aliases)
+          if (operation === "Effect.catchTag" || operation === "Effect.catchTags") {
+            const [first, second] = node.arguments
+            const at = location(root, node)
+            if (operation === "Effect.catchTags") {
+              const cases = second && ts.isObjectLiteralExpression(second) ? second : first
+              if (cases && ts.isObjectLiteralExpression(cases)) for (const property of cases.properties) {
+                if (property.name?.text) caught.push({ from, tag: property.name.text, at })
+              }
+            } else {
+              const value = first && (literal(first) || ts.isArrayLiteralExpression(first)) ? first : second
+              for (const arg of value && ts.isArrayLiteralExpression(value) ? value.elements : [value]) {
+                const tag = literal(arg)
+                if (tag) caught.push({ from, tag, at })
+              }
+            }
           }
           if (n.kind !== "endpoint" && n.kind !== "handler") http.inspect(entry, node, from)
         }
@@ -259,6 +277,7 @@ export function analyze(root, projects) {
   findings(nodes, edges.values())
   domains(nodes, edges.values(), link)
   return {
+    ...insights(nodes, edges.values(), tests),
     files: files.size,
     nodes: [...nodes.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
     edges: [...edges.values()],

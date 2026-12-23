@@ -49,6 +49,91 @@ station read or a timeout can both produce a successful HTTP response.
 
 For a larger investigation, see [Following weather through Fridgedoor](docs/fridgedoor.md).
 
+## Investigate across the project
+
+Choose a view above the graph. In **Features**, **Errors** and **Data flow**,
+search also looks inside the evidence. Select a summary tile to filter the
+list, then select it again to restore every section. Counts refer to matching
+entries. Select a row to inspect the symbol, its line number to open that
+exact location, or **Show in graph** to continue exploring.
+
+- **Features** brings screens, command and query services, API clients,
+  contracts, server code, SQL tables, tools and test files together. A query
+  key such as `tasks/ListTaskOccurrences` can associate a service with a
+  feature across folders. SQL inspection recognizes literal table names and
+  some local SQL identifier bindings. Related tests are filename matches,
+  with no guarantee that a particular branch is covered.
+- **Errors** starts with an error type or symptom. Try `Weather is unavailable`
+  in the example. `StationOffline` can escape from `samples` but is caught
+  inside `make.current`. **UI & API** suggests the route and client where
+  the fallback may surface. Generic catches, mapping and client matches are
+  leads to inspect. Only typed propagation comes directly from the error type.
+- **Data flow** starts from a POST, PUT, PATCH or DELETE endpoint. Trace a
+  write through candidate methods and same-file helpers to SQL, notifications,
+  command invalidations, queries and components. In Fridgedoor, search
+  `WriteCompletion`, then check **Server** for the notification and
+  **Refresh** for the board and dashboard. A gap means the analyzer could
+  not identify a connection. Some writes deliberately have no subscribers.
+- **Git** compares a local base ref with the working tree, or two revisions
+  such as `main` and a fetched PR branch. Look for added requirements,
+  changed contracts, typed errors, new wiring warnings and direct consumers
+  in other areas. Ref snapshots read ordinary source and config blobs into
+  temporary directories. The comparison never switches branches or installs
+  packages. Both sides use the currently installed external dependencies.
+  Renamed files can appear as removal and addition. The inspector always
+  opens a matching symbol in the current checkout.
+
+## Follow a live Effect request
+
+Open the investigation example and choose **Runtime → Load example**.
+The recorded demo contains a successful request and one where two station
+attempts fail before the caller recovers. The demo exercises real Effect spans
+in a small, separate program. It does not start an HTTP server. Use the
+arrows to change requests, **Replay** to walk through spans in start order,
+**Step** to advance manually, and **Latest** to follow new traces. Durations
+and relative start offsets come from the trace. Replay advances at a fixed
+pace. Select a span and switch to **Graph** for the overlay.
+
+To generate fresh requests, run this from the Visual Effect checkout.
+
+```sh
+node runtime/demo.mjs /tmp/visual-effect-demo.jsonl
+```
+
+Choose **Follow file…** and select that file. Run the command again to append
+another pair. **Stop** disconnects the reader. Switching projects disconnects
+it too. The reader polls the last 2 MB every 350 ms for changes, retaining up
+to 100 traces and 512 spans per trace. Older or very large requests can be
+partial. The writer appends until you stop it or rotate the file.
+
+To instrument your own local Node app, copy [the tracer](runtime/tracer.mjs)
+beside your entry point so it resolves the project's Effect v4 installation.
+Wrap the effect that runs a request or job.
+
+```js
+import { Effect } from "effect"
+import { visualTracer } from "./tracer.mjs"
+
+const tracer = visualTracer("./.visual-effect.jsonl", console.warn)
+const traced = program.pipe(Effect.withSpan("showForecast"), Effect.withTracer(tracer))
+await Effect.runPromise(traced)
+```
+
+This is an opt-in development tracer. It replaces the tracer for that effect
+and writes synchronously on sampled span starts and ends. No network listener
+is needed. The file contains span names, trace and parent IDs, timing, status
+and optional mapping and retry metadata. Use static names, keep the file out
+of version control and avoid putting personal data in names. The tracer
+omits arguments, return values, error payloads and other attributes.
+
+The overlay matches a unique symbol name, a literal `Effect.withSpan` or
+`Effect.fn` name, or an exact graph ID. Ambiguous names remain unmatched.
+Use `Effect.annotateCurrentSpan("visual.effect.id", id)` for an explicit
+mapping and `Effect.annotateCurrentSpan("visual.effect.retries", count)`
+for an observed retry count. [The demo](runtime/demo.mjs) shows how to
+record one span per attempt. A generic retry loop without instrumentation
+does not expose individual attempts to the tracer.
+
 ## Choose a view
 
 | Question | Where to look |

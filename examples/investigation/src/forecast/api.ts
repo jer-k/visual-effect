@@ -8,6 +8,8 @@ export const handlers = HttpApiBuilder.group(
   "forecast",
   Effect.fn(function* (group) {
     const forecast = yield* Forecast
-    return group.handle("current", () => forecast.current)
+    return group
+      .handle("current", () => forecast.current)
+      .handle("refresh", () => forecast.refresh())
   }),
 )

@@ -98,7 +98,9 @@ impl State {
             .iter()
             .enumerate()
             .filter_map(|(i, node)| {
-                if self.filter.is_some_and(|kind| node.kind != kind)
+                if (self.desk.view == crate::workspace::View::Flow
+                    && !self.graph.flows.contains_key(&node.id))
+                    || self.filter.is_some_and(|kind| node.kind != kind)
                     || (node.kind == Kind::Domain && self.filter != Some(Kind::Domain))
                     || inv
                         .domain
@@ -127,6 +129,14 @@ impl State {
                 let external = node.at.is_none() && node.kind != Kind::Domain;
                 self.graph.search[i]
                     .matches(&query)
+                    .or_else(|| match self.desk.view {
+                        crate::workspace::View::Features
+                        | crate::workspace::View::Flow
+                        | crate::workspace::View::Errors => {
+                            self.graph.search[i].evidence_matches(&query)
+                        }
+                        _ => None,
+                    })
                     .map(|rank| (rank, distance, Some(i) != initial, external, i))
             })
             .collect();

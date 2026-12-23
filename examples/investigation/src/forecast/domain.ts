@@ -8,6 +8,7 @@ export const Reading = Schema.Struct({
 
 export class ForecastGroup extends HttpApiGroup.make("forecast").add(
   HttpApiEndpoint.get("current", "/api/forecast", { success: Reading }),
+  HttpApiEndpoint.post("refresh", "/api/forecast/refresh", { success: Reading }),
 ) {}
 
 export class ForecastApi extends HttpApi.make("demo").add(ForecastGroup) {}

@@ -1,5 +1,5 @@
 import { readdirSync, watch } from "node:fs"
-import { join, resolve } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { API } from "typescript/unstable/sync"
 import { analyze } from "./graph.mjs"
@@ -7,12 +7,13 @@ import { analyze } from "./graph.mjs"
 const skip = new Set(["node_modules", "target", "dist", "build", "coverage", "vendor", "out"])
 const send = message => process.stdout.write(JSON.stringify(message) + "\n")
 
-function discover(dir, configs, directories) {
+function discover(dir, configs, directories, tests) {
   directories.push(dir)
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith(".") || skip.has(entry.name)) continue
     const path = join(dir, entry.name)
-    if (entry.isDirectory()) discover(path, configs, directories)
+    if (entry.isDirectory()) discover(path, configs, directories, tests)
+    else if (entry.isFile() && /\.(spec|test)\.[cm]?tsx?$/.test(entry.name)) tests.push(path)
     else if (entry.isFile() && entry.name === "tsconfig.json") configs.push(path)
   }
 }
@@ -23,6 +24,7 @@ function session(root, generation, live) {
   let reset = true
   let changed = new Set()
   const watchers = []
+  let tests = []
   let watchError
   const report = message => send({ generation, ...message })
 
@@ -58,7 +60,8 @@ function session(root, generation, live) {
         close()
         const configs = []
         const directories = []
-        discover(root, configs, directories)
+        tests = []
+        discover(root, configs, directories, tests)
         if (!configs.length) throw new Error("No tsconfig.json found. Open a TypeScript project folder.")
         watchError = undefined
         if (live) directories.forEach(observe)
@@ -71,7 +74,7 @@ function session(root, generation, live) {
       changed.clear()
       const snapshot = api.updateSnapshot(update)
       try {
-        const graph = analyze(root, snapshot.getProjects())
+        const graph = analyze(root, snapshot.getProjects(), tests.map(file => relative(root, file)))
         report({ graph, warning: watchError })
       } finally {
         snapshot.dispose()

@@ -4,10 +4,12 @@
 mod explore;
 mod graph;
 mod report;
+mod runtime;
 mod search;
 mod tree;
 mod view;
 mod worker;
+mod workspace;
 
 use graph::{Graph, Kind, Mode, Neighbors};
 use rune::{App, AppSpec, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
@@ -15,6 +17,8 @@ use std::{path::PathBuf, sync::mpsc::Sender};
 use worker::Request;
 
 struct State {
+    live: runtime::Session,
+    desk: workspace::Workspace,
     worker: Option<Sender<Request>>,
     projects: Vec<PathBuf>,
     recent_open: bool,
@@ -41,6 +45,8 @@ impl State {
     fn new() -> Self {
         Self {
             worker: None,
+            live: Default::default(),
+            desk: Default::default(),
             projects: vec![],
             recent_open: false,
             root: None,
@@ -90,6 +96,10 @@ impl State {
     fn open(&mut self, root: PathBuf) {
         self.recent_open = false;
         if self.root.as_ref() != Some(&root) {
+            if self.live.file.is_some() {
+                self.attach(None);
+            }
+            self.desk = Default::default();
             self.query.clear();
             self.filter = None;
             self.selected = None;
@@ -100,6 +110,7 @@ impl State {
             self.zoom = 1.0;
             self.replace(Graph::default());
         }
+        self.desk.busy = false;
         self.generation += 1;
         self.root = Some(root.clone());
         self.notice = None;
@@ -167,6 +178,8 @@ impl State {
     }
 
     fn select(&mut self, index: usize) {
+        self.desk.focus = None;
+        self.desk.toggled.clear();
         self.inv.inspect = None;
         if let Some(i) = self.selected {
             if index == i {
@@ -182,6 +195,10 @@ impl State {
     }
 
     fn back(&mut self) {
+        if self.desk.view != workspace::View::Graph {
+            self.switch(workspace::View::Graph);
+            return;
+        }
         while let Some(id) = self.history.pop() {
             if let Some(i) = self.graph.index(&id) {
                 self.selected = Some(i);

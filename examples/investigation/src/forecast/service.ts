@@ -1,4 +1,4 @@
-import { Context, Effect as Fx, Layer, Schema, Stream } from "effect"
+import { Context, Effect as Fx, Layer, PubSub, Schema, Stream } from "effect"
 import type { Reading } from "./domain.ts"
 
 export class StationOffline extends Schema.TaggedError<StationOffline>()("StationOffline", {}) {}
@@ -23,7 +23,12 @@ const make = Fx.gen(function* () {
     Fx.timeoutOrElse({ duration: "4 seconds", orElse: () => Fx.succeed(null) }),
     Fx.map(reading),
   )
-  return { current }
+  const changes = yield* PubSub.unbounded<typeof Reading.Type>()
+  const refresh = () => current.pipe(
+    Fx.tap(value => PubSub.publish(changes, value)),
+    Fx.withSpan("forecast.refresh.request"),
+  )
+  return { current, refresh, changes }
 })
 
 export class Forecast extends Context.Service<Forecast, Fx.Success<typeof make>>()("demo/Forecast") {
